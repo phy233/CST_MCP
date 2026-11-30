@@ -665,7 +665,8 @@ class CSTWorkerProxy:
                 return
             try:
                 self.request("shutdown", timeout=3)
-                self.process.wait(timeout=3)
+                # Worker 回应后仍需关闭自己创建的后台 DE，等待 CST 释放许可证。
+                self.process.wait(timeout=self.config.session_timeout)
             except Exception:
                 self._terminate_worker()
             finally:

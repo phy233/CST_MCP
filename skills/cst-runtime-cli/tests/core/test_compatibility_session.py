@@ -2,8 +2,26 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from cst_runtime.core import compat as legacy_compat
 from cst_runtime.core.compatibility import session
+
+
+def test_background_modes_use_config_and_environment_override(monkeypatch, tmp_path):
+    config = tmp_path / "config.json"
+    monkeypatch.setenv("CST_MCP_CONFIG", str(config))
+    monkeypatch.delenv("CST_LAUNCH_MODE", raising=False)
+    creator = SimpleNamespace(new=lambda *, options: options)
+    monkeypatch.setattr(session, "_interface", lambda: SimpleNamespace(DesignEnvironment=creator))
+    assert session.create_design_environment() == ["--hide"]
+    config.write_text('{"runtime": {"launch_mode": "minimized"}}', encoding="utf-8")
+    assert session.create_design_environment() == ["--i"]
+    monkeypatch.setenv("CST_LAUNCH_MODE", "headless")
+    assert session.create_design_environment() == ["--hide"]
+    monkeypatch.setenv("CST_LAUNCH_MODE", "invalid")
+    with pytest.raises(ValueError, match="启动模式"):
+        session.create_design_environment()
 
 
 def test_connect_prefers_connect_to_any(monkeypatch):
@@ -80,7 +98,7 @@ def test_create_environment_prefers_documented_constructor(monkeypatch):
 
     monkeypatch.setattr(session, "_interface", lambda: SimpleNamespace(DesignEnvironment=DesignEnvironment))
 
-    assert session.create_design_environment() is expected
+    assert session.create_design_environment('gui') is expected
     assert calls == ["constructor"]
 
 
@@ -100,7 +118,7 @@ def test_create_environment_falls_back_to_documented_new(monkeypatch):
 
     monkeypatch.setattr(session, "_interface", lambda: SimpleNamespace(DesignEnvironment=DesignEnvironment))
 
-    assert session.create_design_environment() is expected
+    assert session.create_design_environment('gui') is expected
     assert calls == ["constructor", "new"]
 
 

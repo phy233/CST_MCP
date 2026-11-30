@@ -19,15 +19,13 @@ _COMMON_CST_PATHS = [
     if value.strip()
 ]
 
-def load_cst_config(workspace_root: str = "") -> dict[str, Any]:
+def load_cst_config(workspace_root: str = "", *, config_path: Path | None = None) -> dict[str, Any]:
     """
     读取项目配置文件。如果不存在则返回不含本机路径的默认值。
     """
     # 确定配置文件的绝对路径
-    if workspace_root:
+    if config_path is None:
         config_path = Path(workspace_root).resolve() / ".cst_config.json"
-    else:
-        config_path = Path.cwd().resolve() / ".cst_config.json"
         
     default_config = {
         "runtime": {
@@ -41,6 +39,18 @@ def load_cst_config(workspace_root: str = "") -> dict[str, Any]:
     # 如果文件存在，读取它并转为 Python 字典
     content = config_path.read_text(encoding="utf-8")
     return json.loads(content)
+
+
+def get_launch_mode() -> str:
+    """环境变量优先于工程配置，只影响随后新建的 CST 会话。"""
+    mode = os.environ.get("CST_LAUNCH_MODE")
+    if mode is None:
+        configured = os.environ.get("CST_MCP_CONFIG")
+        config = load_cst_config(config_path=Path(configured) if configured else None)
+        mode = config.get("runtime", {}).get("launch_mode", "headless")
+    if mode not in ("headless", "minimized", "gui"):
+        raise ValueError(f"CST 启动模式 {mode!r} 无效，可选 headless、minimized 或 gui")
+    return mode
 
 
 def get_long_run_threshold(workspace_root: str = "") -> int:

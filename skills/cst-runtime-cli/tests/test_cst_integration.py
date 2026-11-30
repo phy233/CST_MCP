@@ -83,7 +83,7 @@ def _prepare_interactive_result_read(cst_case: Any) -> None:
         {"project_path": cst_case.project_path},
     )
     assert Path(saved["project_path"]).resolve() == Path(cst_case.project_path).resolve()
-    cst_case.shared.require_visible_window()
+    cst_case.shared.require_expected_window()
 
 
 def test_00_only_one_expected_project_is_open(cst_case: Any) -> None:
@@ -96,7 +96,7 @@ def test_00_only_one_expected_project_is_open(cst_case: Any) -> None:
     assert os.path.normcase(os.path.abspath(projects[0]["project_path"])) == os.path.normcase(
         os.path.abspath(cst_case.project_path)
     )
-    cst_case.shared.require_visible_window()
+    cst_case.shared.require_expected_window()
 
     parameters = cst_case.require_success(
         "list-parameters",

@@ -222,18 +222,19 @@ def _new_design_environment_processes(
     ]
 
 
-def _open_project_with_visible_window(
+def _open_project_checking_window(
     proxy: Any,
     project_path: Path,
     baseline_pids: set[int],
     *,
+    launch_mode: str,
     timeout_seconds: int = 300,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """调用正式 session 工具，并在其阻塞期间恢复测试 DE 的可见窗口。"""
+    """在正式启动期间观察主窗口；只有 GUI 测试才主动恢复窗口。"""
     deadline = time.monotonic() + timeout_seconds
     completion_time: float | None = None
     observed_processes: list[dict[str, Any]] = []
-    visible_process: dict[str, Any] | None = None
+    matched_process: dict[str, Any] | None = None
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="cst-test-open") as executor:
         future = executor.submit(
@@ -243,12 +244,19 @@ def _open_project_with_visible_window(
             timeout=timeout_seconds,
         )
         while time.monotonic() < deadline:
-            if visible_process is None:
+            if matched_process is None or launch_mode != "gui":
+                matched_process = None
                 observed_processes = _new_design_environment_processes(baseline_pids)
                 for process in observed_processes:
+                    if launch_mode != "gui":
+                        if launch_mode == "headless":
+                            assert not process["window_visible"], process
+                        if launch_mode == "headless" or process["window_minimized"]:
+                            matched_process = process
+                        continue
                     restored = _restore_design_environment_window(process)
                     if restored["window_visible"] and not restored["window_minimized"]:
-                        visible_process = restored
+                        matched_process = restored
                         print(
                             json.dumps(
                                 {"event": "cst_test_window_visible", **restored},
@@ -267,9 +275,9 @@ def _open_project_with_visible_window(
                         f"观察到的 DE：{observed_processes}"
                     ) from exc
                 if opened.get("status") != "success":
-                    return opened, visible_process or {}
-                if visible_process is not None:
-                    return opened, visible_process
+                    return opened, matched_process or {}
+                if matched_process is not None:
+                    return opened, matched_process
                 if completion_time is None:
                     completion_time = time.monotonic()
                 elif time.monotonic() - completion_time >= 30:
@@ -284,9 +292,9 @@ def _open_project_with_visible_window(
         opened = future.result()
 
     if opened.get("status") != "success":
-        return opened, visible_process or {}
+        return opened, matched_process or {}
     raise RuntimeError(
-        "CST 工程已经打开，但 30 秒内没有取得可恢复的可见主窗口；"
+        f"CST 工程已经打开，但 30 秒内没有观察到 {launch_mode} 预期的窗口状态；"
         f"观察到的 DE：{observed_processes}"
     )
 
@@ -337,6 +345,7 @@ class SharedCSTProject:
     temp_root: Path
     source_snapshot: dict[str, str]
     design_environment_pid: int
+    launch_mode: str
     resources: list[tuple[str, str]] = field(default_factory=list)
     tainted: bool = False
 
@@ -370,8 +379,8 @@ class SharedCSTProject:
         assert result.get("ok") is True, result
         return result
 
-    def require_visible_window(self) -> dict[str, Any]:
-        """确认共享工程仍位于可见且未最小化的测试 DE 窗口中。"""
+    def require_expected_window(self) -> dict[str, Any]:
+        """按测试模式确认共享工程对应 DE 的主窗口状态。"""
         matches = [
             _window_state(item)
             for item in _design_environment_processes()
@@ -379,9 +388,11 @@ class SharedCSTProject:
         ]
         assert len(matches) == 1, matches
         state = matches[0]
-        assert state["window_handle"] > 0, state
-        assert state["window_visible"] is True, state
-        assert state["window_minimized"] is False, state
+        if self.launch_mode == "headless":
+            assert not state["window_visible"], state
+        else:
+            assert state["window_visible"], state
+            assert state["window_minimized"] == (self.launch_mode == "minimized"), state
         return state
 
     def list_entities(self, component: str = "") -> list[dict[str, str]]:
@@ -475,7 +486,10 @@ def shared_cst_project(
     assert source.is_file(), f"找不到 CST 测试基准工程：{source}"
     source_snapshot = _source_snapshot(source)
 
-    proxy = CSTWorkerProxy.get_instance()
+    launch_mode = os.environ.get("CST_TEST_LAUNCH_MODE", "gui")
+    with pytest.MonkeyPatch.context() as settings:
+        settings.setenv("CST_LAUNCH_MODE", launch_mode)
+        proxy = CSTWorkerProxy()
     preflight = proxy.call_tool("list-open-projects", {}, timeout=30)
     print(
         json.dumps(
@@ -511,16 +525,17 @@ def shared_cst_project(
 
     baseline_pids = {int(item["pid"]) for item in existing_environments}
     try:
-        opened, window_state = _open_project_with_visible_window(
+        opened, window_state = _open_project_checking_window(
             proxy,
             working,
             baseline_pids,
+            launch_mode=launch_mode,
             timeout_seconds=300,
         )
         if opened.get("status") != "success":
             raise RuntimeError(f"唯一 CST 测试工程打开失败：{opened}")
         if not window_state:
-            raise RuntimeError("CST 工程已打开，但测试没有取得可见窗口证据")
+            raise RuntimeError("CST 工程已打开，但测试没有取得预期窗口状态")
     except Exception as exc:
         proxy.shutdown()
         cleanup_errors = _stop_new_design_environments(baseline_pids)
@@ -536,6 +551,7 @@ def shared_cst_project(
         temp_root=temp_root,
         source_snapshot=source_snapshot,
         design_environment_pid=int(window_state["pid"]),
+        launch_mode=launch_mode,
     )
     try:
         visible = shared.require_success("list-open-projects", {})
@@ -550,7 +566,7 @@ def shared_cst_project(
             for item in _design_environment_processes()
             if int(item["pid"]) not in baseline_pids
         } == {shared.design_environment_pid}
-        shared.require_visible_window()
+        shared.require_expected_window()
     except Exception as exc:
         proxy.shutdown()
         cleanup_errors = _stop_new_design_environments(baseline_pids)

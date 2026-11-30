@@ -56,4 +56,4 @@ def test_private_get_history_exports_new_history_vba(cst_case: Any) -> None:
     assert report["saved_project"] is False
     for evidence_path in report["evidence"].values():
         assert Path(evidence_path).is_file(), report
-    cst_case.shared.require_visible_window()
+    cst_case.shared.require_expected_window()

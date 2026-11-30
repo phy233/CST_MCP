@@ -97,6 +97,15 @@ def handle_request(request: dict[str, Any]) -> dict[str, Any]:
 def main() -> int:
     """启动 worker 并通过标准输入输出处理 JSON 行。"""
     _configure_cst_path()
+    from .core.session import close_worker_environments
+
+    try:
+        return _serve()
+    finally:
+        close_worker_environments()
+
+
+def _serve() -> int:
     _emit_json_line({"status": "ready"})
     for raw_line in sys.stdin:
         line = raw_line.strip()

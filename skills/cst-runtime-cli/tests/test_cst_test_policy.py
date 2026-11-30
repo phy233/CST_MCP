@@ -65,20 +65,11 @@ def test_no_interactive_input_remains_in_test_scripts() -> None:
     assert not failures, "仍存在人工 input()：\n" + "\n".join(failures)
 
 
-def test_real_cst_launch_path_never_requests_hidden_mode() -> None:
-    """真机 fixture 和正式 CST 启动入口都不得请求后台隐藏模式。"""
-    compatibility_session = (
-        TEST_ROOT.parent
-        / "scripts"
-        / "cst_runtime"
-        / "core"
-        / "compatibility"
-        / "session.py"
-    )
-    for path in (TEST_ROOT / "conftest.py", compatibility_session):
-        source = path.read_text(encoding="utf-8")
-        assert '"--hide"' not in source, path
-        assert "'--hide'" not in source, path
+def test_real_cst_fixture_leaves_launch_flags_to_runtime() -> None:
+    """夹具只选择模式，具体启动选项必须由待测的 Runtime 传给 CST。"""
+    source = (TEST_ROOT / "conftest.py").read_text(encoding="utf-8")
+    literals = {node.value for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Constant)}
+    assert literals.isdisjoint({"--hide", "--i"})
 
 
 def test_real_cst_tests_do_not_use_decorator_level_xfail() -> None:

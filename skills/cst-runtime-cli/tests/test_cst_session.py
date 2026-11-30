@@ -49,7 +49,7 @@ def test_session_inspect_reports_sole_project(cst_case: Any) -> None:
         conflict.get("kind") == "target_project_open"
         for conflict in copy_result.get("conflicts") or []
     ), copy_result
-    cst_case.shared.require_visible_window()
+    cst_case.shared.require_expected_window()
 
 
 def test_verify_project_identity_confirms_expected(cst_case: Any) -> None:
@@ -83,7 +83,7 @@ def test_save_project_roundtrip_advances_file(cst_case: Any) -> None:
     after = path.stat()
     assert path.is_file() and after.st_size > 0
     assert after.st_mtime_ns >= before.st_mtime_ns
-    cst_case.shared.require_visible_window()
+    cst_case.shared.require_expected_window()
 
 
 def test_session_reattach_keeps_sole_project(cst_case: Any) -> None:

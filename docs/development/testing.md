@@ -116,15 +116,24 @@ $env:CST_TEST_PROJECT = "D:\path\to\disposable-source.cst"
 1. 启动唯一 Python 3.9 Worker。
 2. 调用 `list-open-projects`，确认没有已有工程。
 3. 计算源工程摘要并复制到 Pytest 临时目录。
-4. 通过正式的 `cst-session-open` 打开工程副本；等待期间持续发现本次新建的 DE，
-   使用 Windows 窗口 API 恢复并显示其主窗口，不允许后台静默运行。
-5. 确认只有一个新 DE、一个可见且未最小化的主窗口，以及唯一的工程路径。
+4. 通过正式的 `cst-session-open` 打开工程副本。共享夹具默认显式选择 `gui`，
+   并使用 Windows 窗口 API 恢复主窗口，以验证交互和截图。
+5. 确认只有一个新 DE、唯一的工程路径，并按测试模式核对主窗口状态。
 6. 所有用例串行复用同一个 Worker 和工程。
 7. 测试结束时停止仍在运行的求解器，确认 `running=False` 后再清理登记资源。
 8. 使用 `save=False`、`kill_processes=False` 关闭测试工程并等待锁释放。
 9. 确认没有打开工程，关闭 Worker，复核源工程摘要并删除临时目录。
 
 测试不会执行全局 CST 进程清理，也不会终止与测试工程无关的用户进程。
+
+可在普通 PowerShell 中指定 `$env:CST_TEST_LAUNCH_MODE = "headless"` 或
+`"minimized"` 后运行同一组真机测试。夹具只观察这两种模式的窗口状态。
+例如，以下命令使用工程副本验证截图、求解器启停、保存与关闭。
+
+```powershell
+$env:CST_TEST_LAUNCH_MODE = "headless"
+.envs\mcp\Scripts\python.exe -m pytest --run-cst --run-cst-solver skills/cst-runtime-cli/tests/test_cst_integration.py::test_13_custom_view_exports_nonempty_png skills/cst-runtime-cli/tests/test_cst_integration.py::test_50_solver_reaches_running_state_then_is_forcibly_stopped skills/cst-runtime-cli/tests/test_cst_session.py::test_save_project_roundtrip_advances_file
+```
 
 ## 建模和清理契约
 
@@ -161,6 +170,5 @@ $env:CST_TEST_PROJECT = "D:\path\to\disposable-source.cst"
 再决定是否执行登记的清理动作。如果工程关闭、锁释放或资源清理无法确认，临时目录会保留
 用于诊断，并把整个真机会话标记为失败。
 
-如果 `cst-session-open` 已经启动 DE，但主窗口仍不可见，测试会在输出中记录已观察到的 PID、
-窗口标题和窗口句柄，并在失败清理中只终止本次测试新建的 PID。官方启动参数 `--hide` 不得
-出现在真机 fixture 中。
+如果启动后的窗口状态与所选模式不符，测试会报告观测到的 PID、窗口标题和句柄。
+夹具通过正式 Runtime 启动入口传递模式，保证真机测试覆盖生产路径。

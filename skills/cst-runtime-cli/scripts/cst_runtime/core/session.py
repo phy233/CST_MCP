@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import sys
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ from .compatibility import (
     running_design_environment_pids,
 )
 from .errors import error_response
+from .environment import get_launch_mode
 from .utils import abs_project_path as _abs_project_path
 
 _OPENED_PROJECTS: dict[str, Any] = {}
@@ -27,6 +30,7 @@ class _DesignEnvironmentLease:
     environment: Any | None
     design_environment_pid: int | None
     runtime_owned: bool
+    launch_mode: str | None = None
 
 
 class _ExistingSessionTakeoverRequired(RuntimeError):
@@ -46,8 +50,20 @@ def get_attached_project(project_path: str) -> dict[str, Any] | None:
     return _OPENED_PROJECTS.get(normalized)
 
 
-def _connect_new_design_environment():
-    return create_design_environment()
+def close_worker_environments() -> None:
+    """Worker 退出时释放自己创建的后台会话，保留仍在求解的工程。"""
+    for path, lease in _OPENED_DESIGN_ENVIRONMENTS.items():
+        if not lease.runtime_owned or lease.launch_mode not in ("headless", "minimized"):
+            continue
+        try:
+            if _OPENED_PROJECTS[path].modeler.is_solver_running():
+                continue
+            lease.environment.close()
+        except Exception as exc:
+            print(
+                f"释放后台 CST 会话失败（{path}，PID {lease.design_environment_pid}）：{exc}",
+                file=sys.stderr,
+            )
 
 
 def _running_pid_set() -> set[int]:
@@ -120,7 +136,18 @@ def _connect_unique_new_design_environment(
         time.sleep(0.5)
 
 
+def _configure_owned_environment(environment: Any, launch_mode: str) -> None:
+    if launch_mode != "gui":
+        try:
+            environment.set_quiet_mode(True)
+        except Exception:
+            with suppress(Exception):
+                environment.close()
+            raise
+
+
 def _create_or_connect_design_environment(
+    launch_mode: str,
     *,
     timeout_seconds: float = 120.0,
 ) -> tuple[Any, set[int]]:
@@ -131,20 +158,23 @@ def _create_or_connect_design_environment(
     唯一新增的 PID；已有 PID 或多个新增 PID 都必须先由用户确认。
     """
     baseline_pids = _running_pid_set()
+    candidates_baseline = baseline_pids.copy()
     try:
-        return _connect_new_design_environment(), baseline_pids
+        environment = create_design_environment(launch_mode)
+        pid = design_environment_pid(environment)
+        if pid is not None:
+            candidates_baseline.add(pid)
+        _configure_owned_environment(environment, launch_mode)
     except Exception as exc:
         if "pid" not in str(exc).casefold():
             raise
-        deadline = time.monotonic() + max(timeout_seconds, 0.0)
-        return (
-            _connect_unique_new_design_environment(
-                baseline_pids,
-                deadline=deadline,
-                original_error=exc,
-            ),
-            baseline_pids,
+        environment = _connect_unique_new_design_environment(
+            candidates_baseline,
+            deadline=time.monotonic() + max(timeout_seconds, 0.0),
+            original_error=exc,
         )
+        _configure_owned_environment(environment, launch_mode)
+    return environment, baseline_pids
 
 
 def _open_project_with_pid_handoff_fallback(
@@ -152,6 +182,7 @@ def _open_project_with_pid_handoff_fallback(
     design_environment: Any,
     *,
     baseline_pids: set[int],
+    launch_mode: str,
     handoff_timeout_seconds: float = 30.0,
 ) -> tuple[Any, Any]:
     """de.open_project 的 CST 2022 PID 交接回退，返回 (project, design_environment)。
@@ -171,7 +202,13 @@ def _open_project_with_pid_handoff_fallback(
             deadline=deadline,
             original_error=exc,
         )
-        return replacement.open_project(normalized_project), replacement
+        _configure_owned_environment(replacement, launch_mode)
+        try:
+            return replacement.open_project(normalized_project), replacement
+        except Exception:
+            with suppress(Exception):
+                replacement.close()
+            raise
 
 
 def inspect(project_path: str = "", operation: str = "") -> dict[str, Any]:
@@ -194,7 +231,8 @@ def create_blank_project(project_path: str) -> dict[str, Any]:
     project_dir.mkdir(parents=True, exist_ok=True)
     de = None
     try:
-        de = create_design_environment()
+        launch_mode = get_launch_mode()
+        de, _ = _create_or_connect_design_environment(launch_mode)
         # 目前仅创建 MWS(微波工作室)。若需拓展其他类型，可用：
         # de.new_cs() / new_ds() / new_ems() / new_fd3d() / new_mps() / new_pcbs() / new_ps()
         project = de.new_mws()
@@ -204,12 +242,14 @@ def create_blank_project(project_path: str) -> dict[str, Any]:
             environment=de,
             design_environment_pid=design_environment_pid(de),
             runtime_owned=True,
+            launch_mode=launch_mode,
         )
         gateway.on_session_open(normalized_project, "modeler")
         return {
             "status": "success",
             "project_path": normalized_project,
             "session_action": "create",
+            "launch_mode": launch_mode,
             "runtime_module": "cst_runtime.core.session",
         }
     except Exception as exc:
@@ -292,6 +332,7 @@ def open_project(
             "already_open": True,
             "session_action": "open",
             "attachment_source": "runtime_cache",
+            "launch_mode": _OPENED_DESIGN_ENVIRONMENTS[normalized_project].launch_mode,
             "post_inspect": inspect(project_path),
             "runtime_module": "cst_runtime.core.session",
         }
@@ -322,6 +363,7 @@ def open_project(
 
     de = None
     runtime_owned = False
+    launch_mode = None
     try:
         # CST 2022 必须遵循官方顺序：先创建 DesignEnvironment，再由该对象打开工程。
         # 若把 --project-file 传给 DesignEnvironment.new()，启动器可能转交到其他进程，
@@ -359,12 +401,15 @@ def open_project(
                 project = de.open_project(normalized_project)
             runtime_owned = False
         else:
-            de, startup_baseline_pids = _create_or_connect_design_environment()
+            launch_mode = get_launch_mode()
+            de, startup_baseline_pids = _create_or_connect_design_environment(launch_mode)
             runtime_owned = True
             already_open = False
-            # 打开工程可能再次触发 PID 交接；把当前新建 DE 也纳入基线，
-            # 避免把它与随后真正新增的交接 PID 混在一起。
-            handoff_baseline_pids = startup_baseline_pids | _running_pid_set()
+            # 排除旧句柄自身，交接后的新进程可能已经启动。
+            handoff_baseline_pids = startup_baseline_pids.copy()
+            startup_pid = design_environment_pid(de)
+            if startup_pid is not None:
+                handoff_baseline_pids.add(startup_pid)
 
             # PROFILING
             import time
@@ -377,6 +422,7 @@ def open_project(
                 normalized_project,
                 de,
                 baseline_pids=handoff_baseline_pids,
+                launch_mode=launch_mode,
             )
 
             # PROFILING
@@ -390,12 +436,14 @@ def open_project(
                 confirmed_pid if confirmed_pid is not None else design_environment_pid(de)
             ),
             runtime_owned=runtime_owned,
+            launch_mode=launch_mode,
         )
         gateway.on_session_open(normalized_project, "modeler")
         return {
             "status": "success",
             "project_path": normalized_project,
             "already_open": already_open,
+            "launch_mode": launch_mode,
             "session_action": "open",
             "design_environment_ownership": (
                 "runtime_owned" if runtime_owned else "user_confirmed"

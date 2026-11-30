@@ -1,18 +1,27 @@
 """Test session management functions (pure unit, no CST)."""
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
-def test_open_project_falls_back_when_constructor_pid_handoff_fails(monkeypatch, tmp_path):
+@pytest.mark.parametrize("launch_mode", ["headless", "minimized"])
+def test_open_project_falls_back_when_constructor_pid_handoff_fails(monkeypatch, tmp_path, launch_mode):
     """构造器 PID 交接时只连接启动后唯一新增的 DE。"""
     from cst_runtime.core import session
 
+    monkeypatch.setenv("CST_LAUNCH_MODE", launch_mode)
     project_path = tmp_path / "working.cst"
     project_path.write_bytes(b"")
 
     class LiveDE:
+        def set_quiet_mode(self, enabled):
+            self.quiet = enabled
+
         def __init__(self):
             self.opened_path = None
 
@@ -35,8 +44,8 @@ def test_open_project_falls_back_when_constructor_pid_handoff_fails(monkeypatch,
     )
     monkeypatch.setattr(
         session,
-        "_connect_new_design_environment",
-        lambda: (_ for _ in ()).throw(TimeoutError("Could not connect to a DE with pid: 11308")),
+        "create_design_environment",
+        lambda _mode: (_ for _ in ()).throw(TimeoutError("Could not connect to a DE with pid: 11308")),
     )
     def connect(pid):
         connected_pids.append(pid)
@@ -48,6 +57,8 @@ def test_open_project_falls_back_when_constructor_pid_handoff_fails(monkeypatch,
     result = session.open_project(str(project_path))
 
     assert result["status"] == "success", result
+    assert result["launch_mode"] == launch_mode
+    assert live.quiet is True
     assert live.opened_path == str(project_path)
     registered = session._OPENED_DESIGN_ENVIRONMENTS[
         session._abs_project_path(str(project_path))
@@ -57,14 +68,21 @@ def test_open_project_falls_back_when_constructor_pid_handoff_fails(monkeypatch,
     assert registered.runtime_owned is True
 
 
-def test_open_project_falls_back_on_open_pid_handoff(monkeypatch, tmp_path):
+@pytest.mark.parametrize("launch_mode", ["headless", "minimized"])
+def test_open_project_falls_back_on_open_pid_handoff(monkeypatch, tmp_path, launch_mode):
     """构造成功但 open_project 报 PID 错误时，换新句柄重试打开。"""
     from cst_runtime.core import session
 
+    monkeypatch.setenv("CST_LAUNCH_MODE", launch_mode)
     project_path = tmp_path / "working.cst"
     project_path.write_bytes(b"")
 
     class StaleDE:
+        pid = 8920
+
+        def set_quiet_mode(self, enabled):
+            assert enabled
+
         def open_project(self, _path):
             raise RuntimeError("Could not connect to a DE with pid: 8920")
 
@@ -72,6 +90,9 @@ def test_open_project_falls_back_on_open_pid_handoff(monkeypatch, tmp_path):
             pass
 
     class LiveDE:
+        def set_quiet_mode(self, enabled):
+            self.quiet = enabled
+
         def __init__(self):
             self.opened_path = None
 
@@ -80,7 +101,7 @@ def test_open_project_falls_back_on_open_pid_handoff(monkeypatch, tmp_path):
             return object()
 
     live = LiveDE()
-    pid_snapshots = iter(([41], [41], [41, 8920], [41, 8930]))
+    pid_snapshots = iter(([41], [41], [41, 8920, 8930]))
     connected_pids = []
     monkeypatch.setattr(
         session.project_identity,
@@ -92,7 +113,7 @@ def test_open_project_falls_back_on_open_pid_handoff(monkeypatch, tmp_path):
         "running_design_environment_pids",
         lambda: next(pid_snapshots),
     )
-    monkeypatch.setattr(session, "_connect_new_design_environment", lambda: StaleDE())
+    monkeypatch.setattr(session, "create_design_environment", lambda _mode: StaleDE())
     def connect(pid):
         connected_pids.append(pid)
         return live
@@ -103,6 +124,7 @@ def test_open_project_falls_back_on_open_pid_handoff(monkeypatch, tmp_path):
     result = session.open_project(str(project_path))
 
     assert result["status"] == "success", result
+    assert live.quiet is True
     assert live.opened_path == str(project_path)
     assert connected_pids == [8930]
 
@@ -115,6 +137,9 @@ def test_open_project_keeps_non_pid_failure(monkeypatch, tmp_path):
     project_path.write_bytes(b"")
 
     class BrokenDE:
+        def set_quiet_mode(self, enabled):
+            assert enabled
+
         def __init__(self):
             self.closed = False
 
@@ -131,13 +156,36 @@ def test_open_project_keeps_non_pid_failure(monkeypatch, tmp_path):
         lambda _path, _pids: ([], {"status": "success"}),
     )
     monkeypatch.setattr(session, "running_design_environment_pids", lambda: [])
-    monkeypatch.setattr(session, "_connect_new_design_environment", lambda: broken)
+    monkeypatch.setattr(session, "create_design_environment", lambda _mode: broken)
 
     result = session.open_project(str(project_path))
 
     assert result["status"] == "error"
     assert result["error_type"] == "open_project_failed"
     assert broken.closed is True
+
+
+def test_worker_exit_releases_only_idle_owned_background_environments(monkeypatch):
+    """断连只回收空闲后台工程，覆盖仍在求解和用户已有会话两种情况。"""
+    from cst_runtime.core import session
+
+    closed = []
+    projects = {}
+    leases = {}
+    for name, mode, owned, running in (
+        ("idle", "headless", True, False),
+        ("minimized", "minimized", True, False),
+        ("solving", "headless", True, True),
+        ("external", None, False, False),
+        ("visible", "gui", True, False),
+    ):
+        projects[name] = SimpleNamespace(modeler=SimpleNamespace(is_solver_running=lambda r=running: r))
+        environment = SimpleNamespace(close=lambda n=name: closed.append(n))
+        leases[name] = session._DesignEnvironmentLease(environment, None, owned, mode)
+    monkeypatch.setattr(session, "_OPENED_PROJECTS", projects)
+    monkeypatch.setattr(session, "_OPENED_DESIGN_ENVIRONMENTS", leases)
+    session.close_worker_environments()
+    assert closed == ["idle", "minimized"]
 
 
 def test_open_project_keeps_non_pid_constructor_failure(monkeypatch, tmp_path):
@@ -155,8 +203,8 @@ def test_open_project_keeps_non_pid_constructor_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(session, "running_design_environment_pids", lambda: [])
     monkeypatch.setattr(
         session,
-        "_connect_new_design_environment",
-        lambda: (_ for _ in ()).throw(RuntimeError("license server unavailable")),
+        "create_design_environment",
+        lambda _mode: (_ for _ in ()).throw(RuntimeError("license server unavailable")),
     )
     result = session.open_project(str(project_path))
 
@@ -183,8 +231,8 @@ def test_open_project_requires_confirmation_before_existing_session(monkeypatch,
     )
     monkeypatch.setattr(
         session,
-        "_connect_new_design_environment",
-        lambda: (_ for _ in ()).throw(AssertionError("确认前不得新建会话")),
+        "create_design_environment",
+        lambda _mode: (_ for _ in ()).throw(AssertionError("确认前不得新建会话")),
     )
 
     result = session.open_project(str(project_path))
@@ -371,6 +419,9 @@ def test_open_project_failure_closes_new_design_environment(monkeypatch, tmp_pat
     project_path.write_bytes(b"")
 
     class FakeDesignEnvironment:
+        def set_quiet_mode(self, enabled):
+            assert enabled
+
         def __init__(self):
             self.closed = False
 
@@ -389,8 +440,8 @@ def test_open_project_failure_closes_new_design_environment(monkeypatch, tmp_pat
     monkeypatch.setattr(session, "running_design_environment_pids", lambda: [])
     monkeypatch.setattr(
         session,
-        "_connect_new_design_environment",
-        lambda: design_environment,
+        "create_design_environment",
+        lambda _mode: design_environment,
     )
 
     result = session.open_project(str(project_path))

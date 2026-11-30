@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..environment import get_launch_mode
+
 
 def _interface() -> Any:
     import cst.interface
@@ -49,12 +51,18 @@ def connect_to_any_design_environment() -> Any:
     raise RuntimeError("无法连接现有 CST DesignEnvironment；" + detail)
 
 
-def create_design_environment() -> Any:
-    """按 CST 2022 Python 手册优先直接构造，失败后兼容静态 new。"""
+def create_design_environment(launch_mode: str | None = None) -> Any:
+    """新建指定显示模式的 DE；启动失败时保留原始 PID 交接错误。"""
+    mode = get_launch_mode() if launch_mode is None else launch_mode
     design_environment = _interface().DesignEnvironment
+    if mode != "gui":
+        option = {"headless": "--hide", "minimized": "--i"}[mode]
+        return design_environment.new(options=[option])
     try:
         return design_environment()
     except Exception as constructor_error:
+        if "pid" in str(constructor_error).casefold():
+            raise
         creator = getattr(design_environment, "new", None)
         if callable(creator):
             return creator()

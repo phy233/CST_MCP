@@ -146,6 +146,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-mcp.ps1
 
 ---
 
+### CST 窗口模式
+
+MCP 和 CLI 新建工程或打开已有工程时，默认让 CST 在后台运行。需要人工查看模型时，可在 `.cst_config.json` 已有的 `runtime` 对象中加入 `"launch_mode": "gui"`。三种模式均适用于 CST 2022。
+
+| `runtime.launch_mode` | 启动效果 |
+| --- | --- |
+| `headless`（默认） | 隐藏主窗口，开启静默模式抑制提示框。 |
+| `minimized` | 主窗口最小化，开启静默模式。 |
+| `gui` | 正常显示主窗口，方便交互调试。 |
+
+也可在启动 MCP 或 CLI 的 PowerShell 中设置 `$env:CST_LAUNCH_MODE = "gui"`。环境变量优先于文件配置。要切换已经打开的工程，请先保存并关闭，再以新模式打开。接管已有 CST 会话时沿用该窗口的状态。
+
+CST 2022 的 `capture-3d-view` 可以在无窗模式导出 PNG。需要鼠标键盘操作或人工处理对话框时，请使用 `gui`。
+
+使用 `cst-session-close` 可关闭工程并释放本次创建的 CST 环境。MCP 客户端断开且 Worker 读到管道结束时，Worker 也会关闭自己创建的空闲后台环境。正在求解的工程会继续运行。操作系统强制终止 Worker 时，Python 清理代码无法执行，可用 `cst-session-inspect` 核对目标工程和进程。
+
 ## 安装与集成
 
 ### 方式 A（默认）：Codex / ChatGPT 插件

@@ -51,7 +51,7 @@ def prepare_interactive_result_read(cst_case: Any) -> None:
         {"project_path": cst_case.project_path},
     )
     assert Path(saved["project_path"]).resolve() == Path(cst_case.project_path).resolve()
-    cst_case.shared.require_visible_window()
+    cst_case.shared.require_expected_window()
 
 
 def normalized(path: str | Path) -> str:
