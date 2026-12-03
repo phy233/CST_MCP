@@ -55,6 +55,10 @@ def build_tools(handler_map: dict[str, Callable]) -> dict[str, dict]:
 
 def _schema_to_template(schema: dict) -> dict:
     """从 JSON Schema 生成示例值模板，含语义路径推理。"""
+    # 对互斥参数使用完整请求示例，逐字段拼接会产生无效组合。
+    examples = schema.get("examples", [])
+    if examples and isinstance(examples[0], dict):
+        return examples[0].copy()
     template: dict = {}
     for key, prop in schema.get("properties", {}).items():
         if "default" in prop:

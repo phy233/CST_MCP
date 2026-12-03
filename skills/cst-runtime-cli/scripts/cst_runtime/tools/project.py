@@ -1,6 +1,37 @@
 """project_ops.py — project_ops + project_identity 工具定义"""
 from . import _register_tool_defs
-from ..lib.modeling import CST_2022_SOLVER_TYPES
+from ..lib.modeling import CST_2022_PRESET_AXES, CST_2022_SOLVER_TYPES
+
+
+_PRESET_GUIDE = "CST 2022 global views: " + "; ".join(
+    f"{name} from {axes.looking_from} ({axes.summary})" if axes.looking_from else f"{name} ({axes.summary})"
+    for name, axes in CST_2022_PRESET_AXES.items()
+) + "."
+_HORIZONTAL_GUIDE = (
+    "Custom only, first rotation (default 45 degrees). Positive rotates the model left "
+    "(camera toward +X from Front); negative rotates it right (toward -X)."
+)
+_VERTICAL_GUIDE = (
+    "Custom only, second rotation (default 30 degrees). Positive rotates the model up "
+    "(camera toward -Y from Front); negative rotates it down (toward +Y)."
+)
+_VIEW_GUIDE = " ".join((_PRESET_GUIDE, _HORIZONTAL_GUIDE, _VERTICAL_GUIDE))
+_VIEW_PROPERTIES = {
+    "view_type": {
+        "type": "string", "enum": ["custom", "preset"], "default": "preset",
+        "description": "Use preset for a named view or custom for screen-axis rotations from Front.",
+    },
+    "preset_name": {
+        "type": "string", "enum": list(CST_2022_PRESET_AXES),
+        "description": "Defaults to Perspective for preset. For custom, omit or specify Front. " + _PRESET_GUIDE,
+    },
+    "horizontal_rotation_deg": {"type": "number", "description": _HORIZONTAL_GUIDE},
+    "vertical_rotation_deg": {"type": "number", "description": _VERTICAL_GUIDE},
+}
+_VIEW_EXAMPLES = [
+    {"project_path": "C:/path/to/model.cst", "view_type": "preset", "preset_name": "Perspective"},
+    {"project_path": "C:/path/to/model.cst", "view_type": "custom", "horizontal_rotation_deg": 45, "vertical_rotation_deg": 30},
+]
 
 
 TOOL_DEFS = {
@@ -1030,11 +1061,12 @@ TOOL_DEFS = {
     "description": (
         "Use this to save the current 3D model sheet as PNG from a documented CST preset or a "
         "Front-relative custom rotation. Use inspect-model-view when the Agent needs the PNG "
-        "returned as base64 for visual inspection."
+        "returned as base64 for visual inspection. " + _VIEW_GUIDE
     ),
     "handler": "tool_capture_3d_view",
     "json_schema": {
         "type": "object",
+        "examples": _VIEW_EXAMPLES,
         "properties": {
             "project_path": {
                 "type": "string",
@@ -1052,30 +1084,7 @@ TOOL_DEFS = {
                 "default": "view",
                 "examples": ["model_snapshot", "antenna_v1"]
             },
-            "view_type": {
-                "type": "string",
-                "description": "preset uses a reserved view; custom rotates from Front",
-                "enum": ["custom", "preset"],
-                "default": "preset"
-            },
-            "preset_name": {
-                "type": "string",
-                "description": "CST reserved view used by preset",
-                "enum": ["Front", "Back", "Top", "Bottom", "Left", "Right", "Perspective"],
-                "default": "Perspective"
-            },
-            "horizontal_rotation_deg": {
-                "type": "number",
-                "description": "Custom rotation from Front; positive is left, negative is right",
-                "default": 45.0,
-                "examples": [45]
-            },
-            "vertical_rotation_deg": {
-                "type": "number",
-                "description": "Custom rotation after horizontal rotation; positive is up, negative is down",
-                "default": 30.0,
-                "examples": [30]
-            },
+            **_VIEW_PROPERTIES,
             "return_image_data": {
                 "type": "boolean",
                 "description": "If true, include base64-encoded PNG data in response for agent analysis",
@@ -1092,11 +1101,12 @@ TOOL_DEFS = {
     "description": (
         "Use this when the Agent must visually inspect a documented preset or Front-relative 3D "
         "model view; it writes a PNG and returns its base64 data. Use capture-3d-view when only a "
-        "saved screenshot is needed."
+        "saved screenshot is needed. " + _VIEW_GUIDE
     ),
     "handler": "tool_inspect_model_view",
     "json_schema": {
         "type": "object",
+        "examples": _VIEW_EXAMPLES,
         "properties": {
             "project_path": {
                 "type": "string",
@@ -1113,28 +1123,7 @@ TOOL_DEFS = {
                 "default": "inspect",
                 "examples": ["model_check"]
             },
-            "view_type": {
-                "type": "string",
-                "description": "preset uses a reserved view; custom rotates from Front",
-                "enum": ["custom", "preset"],
-                "default": "preset"
-            },
-            "preset_name": {
-                "type": "string",
-                "description": "CST reserved view used by preset",
-                "enum": ["Front", "Back", "Top", "Bottom", "Left", "Right", "Perspective"],
-                "default": "Perspective"
-            },
-            "horizontal_rotation_deg": {
-                "type": "number",
-                "description": "Custom rotation from Front; positive is left, negative is right",
-                "default": 45.0
-            },
-            "vertical_rotation_deg": {
-                "type": "number",
-                "description": "Custom rotation after horizontal rotation; positive is up, negative is down",
-                "default": 30.0
-            }
+            **_VIEW_PROPERTIES,
         },
         "required": ["project_path"]
     },
@@ -1440,32 +1429,13 @@ def tool_define_port(args: dict) -> dict:
 
 
 def tool_capture_3d_view(args: dict) -> dict:
-    """Handler for capture-3d-view tool."""
-    return _md.capture_3d_view(
-        project_path=args.get("project_path", ""),
-        output_dir=args.get("output_dir", ""),
-        filename_prefix=args.get("filename_prefix", "view"),
-        view_type=args.get("view_type", "preset"),
-        preset_name=args.get("preset_name", "Perspective"),
-        horizontal_rotation_deg=args.get("horizontal_rotation_deg"),
-        vertical_rotation_deg=args.get("vertical_rotation_deg"),
-        return_image_data=args.get("return_image_data", False),
-    )
+    """按调用方提供的视图参数立即截图。"""
+    return _md.capture_3d_view(**args)
 
 
 def tool_inspect_model_view(args: dict) -> dict:
-    """Handler for inspect-model-view tool - capture and return image for agent analysis."""
-    # Always return image data for this tool
-    return _md.capture_3d_view(
-        project_path=args.get("project_path", ""),
-        output_dir=args.get("output_dir", ""),
-        filename_prefix=args.get("filename_prefix", "inspect"),
-        view_type=args.get("view_type", "preset"),
-        preset_name=args.get("preset_name", "Perspective"),
-        horizontal_rotation_deg=args.get("horizontal_rotation_deg"),
-        vertical_rotation_deg=args.get("vertical_rotation_deg"),
-        return_image_data=True,  # Always include base64 image data
-    )
+    """使用同一截图入口，并返回 PNG 数据供观察。"""
+    return _md.capture_3d_view(**{"filename_prefix": "inspect", **args, "return_image_data": True})
 
 
 _register_tool_defs(TOOL_DEFS)

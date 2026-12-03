@@ -53,6 +53,16 @@ def test_proxy_reads_runtime_owned_manifest() -> None:
         assert all(tool["input_schema"]["type"] == "object" for tool in tools)
         agent_tools = [tool for tool in tools if tool["exposure"] == "agent"]
         assert "rebuild-model" in {tool["name"] for tool in agent_tools}
+        for name in ("capture-3d-view", "inspect-model-view"):
+            view = next(tool for tool in agent_tools if tool["name"] == name)
+            props = view["input_schema"]["properties"]
+            assert "Front from +Z" in props["preset_name"]["description"]
+            assert "Top from +Y" in props["preset_name"]["description"]
+            assert all("default" not in props[key] for key in (
+                "preset_name", "horizontal_rotation_deg", "vertical_rotation_deg",
+            ))
+            assert "camera toward +X" in view["description"]
+            assert "camera toward -Y" in view["description"]
         han_pattern = re.compile(r"[\u3400-\u9fff]")
         assert all(tool["description"].startswith("Use this") for tool in agent_tools)
         assert not any(han_pattern.search(tool["description"]) for tool in agent_tools)

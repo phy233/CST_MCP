@@ -8,14 +8,15 @@ from typing import Any
 
 from . import buffer, gateway
 from .error_gateway import submit_vba_history
-from .errors import CSTRuntimeError, error_response, success_response
+from .errors import CSTRuntimeError, ValidationError, error_response, success_response
 from .compatibility import (
     detect_compatibility_profile,
     get_result_metadata,
     result_item_exists,
 )
-from .compatibility.execution import vba_string
+from .compatibility.execution import execute_immediate_vba, vba_string
 from .compatibility.modeling import (
+    CST_2022_PRESET_AXES,
     CST_2022_SOLVER_TYPES,
     analytical_curve_vba,
     background_vba,
@@ -27,6 +28,7 @@ from .compatibility.modeling import (
     mesh_vba,
     monitor_vba,
     plot_export_vba,
+    resolve_plot_preset,
     postprocess_activation_vba,
     polygon3d_vba,
     port_vba,
@@ -1680,12 +1682,32 @@ def export_voltage_result(project_path: str, result_path: str, file_path: str) -
     return _ascii_export(project_path, result_path, file_path, "Export voltage result")
 
 
+def _custom_rotation(
+    angle: float | None, legacy: float | None, default: float, axis: str, alias: str
+) -> float:
+    """合并新旧参数，允许两者表达同一角度。"""
+    values = []
+    for name, value in ((axis, angle), (alias, legacy)):
+        if value is None:
+            continue
+        try:
+            number = float(value)
+        except (ValueError, TypeError, OverflowError):
+            raise ValidationError(f"{name} 必须为有限角度值") from None
+        if isinstance(value, bool) or not math.isfinite(number):
+            raise ValidationError(f"{name} 必须为有限角度值")
+        values.append(number)
+    if len(values) == 2 and values[0] != values[1]:
+        raise ValidationError(f"{axis} 与旧参数 {alias} 冲突，请只传一个角度")
+    return values[0] if values else default
+
+
 def capture_3d_view(
     project_path: str = "",
     output_dir: str = "",
     filename_prefix: str = "view",
     view_type: str = "preset",
-    preset_name: str = "Perspective",
+    preset_name: str | None = None,
     horizontal_rotation_deg: float | None = None,
     vertical_rotation_deg: float | None = None,
     zoom: float = 1.0,
@@ -1693,21 +1715,10 @@ def capture_3d_view(
     azimuth: float | None = None,
     elevation: float | None = None,
 ) -> dict[str, Any]:
-    """Capture 3D view of CST model as PNG + JSON metadata.
-    
-    Args:
-        project_path: Path to .cst file
-        output_dir: Output directory (default: <project_dir>/exports/screenshots/)
-        filename_prefix: Filename prefix (default: "view")
-        view_type: "custom" or "preset"
-        preset_name: CST reserved view name
-        horizontal_rotation_deg: Custom view rotation from Front; positive is left
-        vertical_rotation_deg: Custom view rotation from Front; positive is up
-        zoom: Compatibility field; CST 2022 supports only automatic fit (1.0)
-        return_image_data: If True, include base64-encoded image data in response
-    
-    Returns:
-        dict with status, image_path, metadata_path, view_params, and optionally image_data_base64
+    """立即导出建模视图及同名 JSON，可选返回 PNG 的 Base64 数据。
+
+    preset 默认 Perspective。custom 从 Front 先水平、再垂直旋转模型，
+    两轴缺省分别为 45°、30°。azimuth 和 elevation 是对应角度的旧名称。
     """
     import json
     import base64
@@ -1717,49 +1728,52 @@ def capture_3d_view(
     if not project_path:
         return error_response("project_path_required", "project_path is required")
 
-    if not math.isclose(float(zoom), 1.0, rel_tol=0.0, abs_tol=1e-12):
+    if isinstance(zoom, bool):
+        zoom_factor = math.nan
+    else:
+        try:
+            zoom_factor = float(zoom)
+        except (TypeError, ValueError, OverflowError):
+            zoom_factor = math.nan
+    if not math.isclose(zoom_factor, 1.0, rel_tol=0.0, abs_tol=1e-12):
         return error_response(
             "unsupported_zoom",
             "CST 2022 Plot 仅记录了自动填充结构，不支持数值缩放倍数；zoom 必须为 1.0",
             phase="compatibility",
         )
 
-    horizontal_rotation = (
-        float(horizontal_rotation_deg)
-        if horizontal_rotation_deg is not None
-        else float(azimuth) if azimuth is not None else 45.0
-    )
-    vertical_rotation = (
-        float(vertical_rotation_deg)
-        if vertical_rotation_deg is not None
-        else float(elevation) if elevation is not None else 30.0
-    )
-    if not math.isfinite(horizontal_rotation) or not math.isfinite(vertical_rotation):
-        return error_response("invalid_rotation", "rotation angles must be finite")
+    try:
+        target = resolve_plot_preset(view_type, preset_name)
+    except ValidationError as exc:
+        code = "invalid_preset_name" if view_type in ("custom", "preset") else "invalid_view_type"
+        return error_response(code, str(exc), phase="validation")
 
-    if view_type not in {"custom", "preset"}:
-        return error_response("invalid_view_type", f"view_type must be 'custom' or 'preset'")
-    valid_presets = {
-        "Front", "Back", "Top", "Bottom", "Left", "Right", "Perspective", "Isometric"
-    }
-    if view_type == "preset" and preset_name not in valid_presets:
-        return error_response("invalid_preset_name", f"preset_name must be one of {sorted(valid_presets)}")
+    horizontal_rotation = vertical_rotation = None
+    if view_type == "custom":
+        try:
+            horizontal_rotation = _custom_rotation(
+                horizontal_rotation_deg, azimuth, 45.0, "horizontal_rotation_deg", "azimuth"
+            )
+            vertical_rotation = _custom_rotation(
+                vertical_rotation_deg, elevation, 30.0, "vertical_rotation_deg", "elevation"
+            )
+        except ValidationError as exc:
+            return error_response("invalid_rotation", str(exc), phase="validation")
+    elif any(value is not None for value in (horizontal_rotation_deg, vertical_rotation_deg, azimuth, elevation)):
+        return error_response("invalid_rotation", "preset 不接受旋转角，请省略角度或使用 view_type=custom", phase="validation")
 
     p = Path(project_path)
     if not p.exists():
         return error_response("project_not_found", f"Project not found: {p}")
 
-    # Resolve project path first
     p = p.resolve()
     
-    # Setup output directory
     if output_dir:
         out_dir = Path(output_dir).resolve()
     else:
         out_dir = p.parent / "exports" / "screenshots"
     out_dir.mkdir(parents=True, exist_ok=True)
     
-    # Generate timestamp and filenames
     ts = datetime.now()
     ts_str = ts.strftime("%Y%m%d_%H%M%S_%f")
     png_path = out_dir / f"{filename_prefix}_{ts_str}.png"
@@ -1791,15 +1805,8 @@ def capture_3d_view(
                 height=1080,
                 profile=profile,
             )
-            history_result = _add_vba_history(
-                str(p),
-                f"Capture 3D View:{preset_name if view_type == 'preset' else 'custom'}",
-                list(generated.lines),
-                project=prj,
-            )
-            if history_result.get("status") == "error":
-                capture_result = history_result
-            elif not png_path.is_file() or png_path.stat().st_size <= 0:
+            execute_immediate_vba(prj, generated.lines)
+            if not png_path.is_file() or png_path.stat().st_size <= 0:
                 capture_result = error_response(
                     "export_file_missing",
                     "CST 已完成截图 VBA，但 PNG 文件不存在或为空",
@@ -1812,9 +1819,17 @@ def capture_3d_view(
                     "timestamp": ts.isoformat(timespec="seconds"),
                     "view_type": view_type,
                     "view_params": {
-                        "horizontal_rotation_deg": horizontal_rotation if view_type == "custom" else None,
-                        "vertical_rotation_deg": vertical_rotation if view_type == "custom" else None,
-                        "preset_name": preset_name if view_type == "preset" else None,
+                        "horizontal_rotation_deg": horizontal_rotation,
+                        "vertical_rotation_deg": vertical_rotation,
+                        "preset_name": (preset_name or target) if view_type == "preset" else None,
+                        "resolved_preset_name": target,
+                        "base_preset_name": target,
+                        "axis_convention": {
+                            "reference": "CST 2022.5",
+                            "applies_to": "base_preset" if view_type == "custom" else "preset",
+                            **CST_2022_PRESET_AXES[target]._asdict(),
+                        },
+                        "rotation_target": "model" if view_type == "custom" else None,
                     },
                     "image_path": str(png_path.resolve()),
                     "metadata_path": str(json_path.resolve()),

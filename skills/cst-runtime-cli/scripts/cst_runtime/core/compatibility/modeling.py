@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from decimal import Decimal
+from typing import Any, Iterable, NamedTuple
 
 from ..errors import ValidationError
 from .base import CompatibilityProfile, detect_compatibility_profile, unsupported_feature
@@ -797,54 +798,82 @@ def monitor_vba(
     return CompatibleVBA(tuple(lines), "cst2026")
 
 
+class PresetAxes(NamedTuple):
+    looking_from: str | None
+    looking_toward: str | None
+    screen_right: str | None
+    screen_up: str | None
+    summary: str
+
+
+CST_2022_PRESET_AXES = {
+    "Front": PresetAxes("+Z", "-Z", "+X", "+Y", "XY face-on"),
+    "Back": PresetAxes("-Z", "+Z", "-X", "+Y", "XY rear face"),
+    "Top": PresetAxes("+Y", "-Y", "+X", "-Z", "XZ face-on, XY edge-on"),
+    "Bottom": PresetAxes("-Y", "+Y", "+X", "+Z", "XZ face-on from below"),
+    "Left": PresetAxes("-X", "+X", "+Z", "+Y", "YZ face-on from the left"),
+    "Right": PresetAxes("+X", "-X", "-Z", "+Y", "YZ face-on from the right"),
+    "Perspective": PresetAxes(None, None, None, None, "built-in oblique 3D overview"),
+}
+
+
+def resolve_plot_preset(view_type: str, preset_name: str | None) -> str:
+    """返回实际交给 RestoreView 的预设，自定义旋转始终从 Front 起步。"""
+    if view_type == "custom":
+        if preset_name not in (None, "Front"):
+            raise ValidationError("custom 从 Front 旋转，请省略 preset_name 或指定 Front")
+        return "Front"
+    if view_type != "preset":
+        raise ValidationError("view_type 必须为 preset 或 custom")
+    if preset_name in (None, "Isometric"):
+        return "Perspective"
+    if not isinstance(preset_name, str) or preset_name not in CST_2022_PRESET_AXES:
+        raise ValidationError(f"未知 preset_name，可选值为 {', '.join(CST_2022_PRESET_AXES)} 或 Isometric")
+    return preset_name
+
+
 def plot_export_vba(
     *,
-    preset_name: str,
+    preset_name: str | None = None,
     output_path: str,
     view_type: str = "preset",
-    horizontal_rotation_deg: float = 0.0,
-    vertical_rotation_deg: float = 0.0,
+    horizontal_rotation_deg: float | None = None,
+    vertical_rotation_deg: float | None = None,
     width: int = 1920,
     height: int = 1080,
     profile: CompatibilityProfile | None = None,
 ) -> CompatibleVBA:
     """通过 VBA 全局 Plot 对象导出当前三维视图。"""
     resolved = _profile(profile)
-    view_names = {
-        "Front": "Front",
-        "Back": "Back",
-        "Top": "Top",
-        "Bottom": "Bottom",
-        "Left": "Left",
-        "Right": "Right",
-        "Perspective": "Perspective",
-        "Isometric": "Perspective",
-    }
-    if view_type not in {"preset", "custom"}:
-        raise ValidationError("view_type 必须为 preset 或 custom")
-    if view_type == "preset" and preset_name not in view_names:
-        raise ValidationError(f"不支持的三维视图预设: {preset_name}")
+    target = resolve_plot_preset(view_type, preset_name)
+    if view_type == "preset" and (horizontal_rotation_deg is not None or vertical_rotation_deg is not None):
+        raise ValidationError("旋转角仅适用于 view_type=custom")
     if width <= 0 or height <= 0:
         raise ValidationError("图像宽度和高度必须大于零")
-    if not math.isfinite(horizontal_rotation_deg) or not math.isfinite(vertical_rotation_deg):
-        raise ValidationError("旋转角度必须为有限数值")
 
-    escaped_path = vba_string(output_path)
-    if view_type == "preset":
-        lines = [f'Plot.RestoreView "{vba_string(view_names[preset_name])}"']
-    else:
-        lines = ['Plot.RestoreView "Front"']
+    # 同名 RestoreView 会切回上一视图。两个互异的中间预设可消除初始视图的影响。
+    pivots = [name for name in ("Front", "Back", "Left", "Top") if name != target][:2]
+    lines = ['SelectTreeItem "Components"']
+    lines.extend(f'Plot.RestoreView "{name}"' for name in (*pivots, target))
+    if view_type == "custom":
         rotations = (
             (horizontal_rotation_deg, "left", "right"),
             (vertical_rotation_deg, "up", "down"),
         )
         for angle, positive_direction, negative_direction in rotations:
+            if angle is None:
+                continue
+            if isinstance(angle, bool) or not math.isfinite(angle):
+                raise ValidationError("旋转角度必须为有限数值")
             if abs(angle) <= 1e-12:
                 continue
+            magnitude = format(Decimal(str(abs(angle))), "f")
+            if "." in magnitude:
+                magnitude = magnitude.rstrip("0").rstrip(".")
             direction = positive_direction if angle > 0 else negative_direction
             lines.extend(
                 (
-                    f"Plot.RotationAngle {abs(float(angle)):g}",
+                    f"Plot.RotationAngle {magnitude}",
                     f'Plot.Rotate "{direction}"',
                 )
             )
@@ -852,7 +881,7 @@ def plot_export_vba(
         (
             "Plot.ZoomToStructure",
             "Plot.Update",
-            f'Plot.ExportImage "{escaped_path}", {width}, {height}',
+            f'Plot.ExportImage "{vba_string(output_path)}", {width}, {height}',
         )
     )
     return CompatibleVBA(

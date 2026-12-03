@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
 from cst_runtime.core import modeling as core_modeling
@@ -539,87 +542,138 @@ def test_ascii_export_checks_tree_selection_and_output_file(tmp_path, monkeypatc
     assert ".e-field 8." in captured["vba"]
 
 
-def test_2022_plot_export_uses_vba_global_object() -> None:
-    text = _text(
-        plot_export_vba(
-            preset_name="Perspective",
-            output_path='D:/exports/model "view".png',
-            profile=CST2022,
-        )
+@pytest.mark.parametrize("requested,target", [
+    ("Front", "Front"), ("Back", "Back"), ("Top", "Top"), ("Bottom", "Bottom"),
+    ("Left", "Left"), ("Right", "Right"), ("Perspective", "Perspective"),
+    ("Isometric", "Perspective"), ("custom", "Front"),
+])
+def test_plot_resets_model_sheet_using_two_distinct_pivots(requested, target):
+    custom = requested == "custom"
+    lines = plot_export_vba(
+        view_type="custom" if custom else "preset", preset_name=None if custom else requested,
+        output_path='D:/exports/model "view".png', profile=CST2022,
+    ).lines
+    pivots = [p for p in ("Front", "Back", "Left", "Top") if p != target][:2]
+    assert len(set([*pivots, target])) == 3
+    assert lines == (
+        'SelectTreeItem "Components"',
+        *(f'Plot.RestoreView "{name}"' for name in (*pivots, target)),
+        "Plot.ZoomToStructure", "Plot.Update",
+        'Plot.ExportImage "D:/exports/model ""view"".png", 1920, 1080',
     )
 
-    assert 'Plot.RestoreView "Perspective"' in text
-    assert "Plot.ZoomToStructure" in text
-    assert "Plot.Update" in text
-    assert 'Plot.ExportImage "D:/exports/model ""view"".png", 1920, 1080' in text
-    assert "modeler.Plot" not in text
+
+@pytest.mark.parametrize("horizontal,vertical,expected", [
+    (45.0, -30.0, ("Plot.RotationAngle 45", 'Plot.Rotate "left"', "Plot.RotationAngle 30", 'Plot.Rotate "down"')),
+    (-0.5, 12.3456789, ("Plot.RotationAngle 0.5", 'Plot.Rotate "right"', "Plot.RotationAngle 12.3456789", 'Plot.Rotate "up"')),
+    (1e-5, 0, ("Plot.RotationAngle 0.00001", 'Plot.Rotate "left"')),
+    (1e-15, -1e-13, ()),
+])
+def test_custom_plot_rotates_model_after_reset(horizontal, vertical, expected):
+    lines = plot_export_vba(
+        view_type="custom", horizontal_rotation_deg=horizontal, vertical_rotation_deg=vertical,
+        output_path="custom.png", profile=CST2022,
+    ).lines
+    assert lines[3] == 'Plot.RestoreView "Front"'
+    assert lines[4:-3] == expected
 
 
-def test_2022_custom_plot_view_uses_documented_relative_rotations() -> None:
-    text = _text(
-        plot_export_vba(
-            preset_name="Perspective",
-            view_type="custom",
-            horizontal_rotation_deg=45.0,
-            vertical_rotation_deg=-30.0,
-            output_path="D:/exports/custom.png",
-            profile=CST2022,
-        )
-    )
-
-    assert 'Plot.RestoreView "Front"' in text
-    assert "Plot.RotationAngle 45" in text
-    assert 'Plot.Rotate "left"' in text
-    assert "Plot.RotationAngle 30" in text
-    assert 'Plot.Rotate "down"' in text
-    assert text.index("Plot.Update") < text.index("Plot.ExportImage")
+@pytest.mark.parametrize("kwargs", [
+    {"horizontal_rotation_deg": True},
+    {"vertical_rotation_deg": False},
+])
+def test_plot_export_vba_rejects_boolean_rotation_angles(kwargs):
+    with pytest.raises(ValidationError, match="有限数值"):
+        plot_export_vba(view_type="custom", output_path="custom.png", profile=CST2022, **kwargs)
 
 
-def test_capture_3d_view_submits_plot_vba_through_history_gateway(
-    tmp_path, monkeypatch
-) -> None:
+@pytest.mark.parametrize("requested,axes", [
+    ({}, (None, None, None, None)),
+    ({"preset_name": "Isometric"}, (None, None, None, None)),
+    ({"preset_name": "Top"}, ("+Y", "-Y", "+X", "-Z")),
+    ({"preset_name": "Bottom"}, ("-Y", "+Y", "+X", "+Z")),
+    ({"preset_name": "Left"}, ("-X", "+X", "+Z", "+Y")),
+    ({"preset_name": "Right"}, ("+X", "-X", "-Z", "+Y")),
+    ({"preset_name": "Back"}, ("-Z", "+Z", "-X", "+Y")),
+    ({"view_type": "custom"}, ("+Z", "-Z", "+X", "+Y")),
+    ({"view_type": "custom", "preset_name": "Front", "azimuth": 0, "elevation": -1}, ("+Z", "-Z", "+X", "+Y")),
+])
+def test_capture_immediate_in_batch_and_sidecar_metadata(tmp_path, monkeypatch, requested, axes):
     project_path = tmp_path / "model.cst"
-    output_dir = tmp_path / "screenshots"
-    project_path.write_bytes(b"cst")
-    fake_project = object()
-    captured: dict[str, object] = {}
+    project_path.touch()
+    macros = []
 
-    monkeypatch.setattr(
-        core_session,
-        "open_project",
-        lambda project_path: {"status": "success", "already_open": True},
-    )
-    monkeypatch.setattr(
-        core_session,
-        "get_attached_project",
-        lambda project_path: fake_project,
-    )
+    def immediate(macro):
+        macros.append(macro)
+        export = next(line for line in macro.splitlines() if line.startswith("Plot.ExportImage"))
+        core_modeling.Path(export.split('"')[1]).write_bytes(b"png")
+
+    project = SimpleNamespace(schematic=SimpleNamespace(execute_vba_code=immediate))
+    monkeypatch.setattr(core_session, "open_project", lambda path: {"status": "success", "already_open": True})
+    monkeypatch.setattr(core_session, "get_attached_project", lambda path: project)
     monkeypatch.setattr(core_modeling, "detect_compatibility_profile", lambda: CST2022)
+    monkeypatch.setattr(core_modeling, "_add_vba_history", lambda *a, **kw: pytest.fail("截图写入了 History"))
+    key = str(project_path)
+    core_modeling.buffer.begin_batch(key)
+    try:
+        core_modeling.buffer.append_to_batch(key, ["pending"])
+        result = core_modeling.capture_3d_view(key, **requested)
+        assert core_modeling.buffer.peek_batch(key)[1] == "pending\n"
+    finally:
+        core_modeling.buffer.discard_batch(key)
 
-    def fake_history(project_path, history_name, vba_lines, project=None):
-        captured["history_name"] = history_name
-        captured["vba_lines"] = list(vba_lines)
-        export_line = next(line for line in vba_lines if line.startswith("Plot.ExportImage"))
-        image_path = export_line.split('"', 2)[1].replace('""', '"')
-        output = core_modeling.Path(image_path)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(b"png")
-        return {"status": "success"}
+    assert result["status"] == "success", result
+    assert len(macros) == 1
+    params = result["view_params"]
+    custom = requested.get("view_type") == "custom"
+    preset = requested.get("preset_name", "Perspective")
+    target = "Front" if custom else ("Perspective" if preset == "Isometric" else preset)
+    assert params["preset_name"] == (None if custom else preset)
+    assert params["base_preset_name"] == params["resolved_preset_name"] == target
+    assert f'Plot.RestoreView "{target}"' == macros[0].splitlines()[4]
+    assert params["rotation_target"] == ("model" if custom else None)
+    assert params["horizontal_rotation_deg"] == (requested.get("azimuth", 45) if custom else None)
+    assert params["vertical_rotation_deg"] == (requested.get("elevation", 30) if custom else None)
+    axis = params["axis_convention"]
+    assert axis["applies_to"] == ("base_preset" if custom else "preset")
+    assert tuple(axis[k] for k in ("looking_from", "looking_toward", "screen_right", "screen_up")) == axes
+    sidecar = json.loads(core_modeling.Path(result["metadata_path"]).read_text(encoding="utf-8"))
+    assert sidecar["view_params"] == params
 
-    monkeypatch.setattr(core_modeling, "_add_vba_history", fake_history)
 
-    result = core_modeling.capture_3d_view(
-        project_path=str(project_path),
-        output_dir=str(output_dir),
-        preset_name="Perspective",
-    )
+@pytest.mark.parametrize("arguments,error", [
+    *[({key: 0}, "invalid_rotation") for key in ("horizontal_rotation_deg", "vertical_rotation_deg", "azimuth", "elevation")],
+    ({"view_type": "custom", "preset_name": "Perspective"}, "invalid_preset_name"),
+    ({"view_type": "custom", "azimuth": 5, "horizontal_rotation_deg": 6}, "invalid_rotation"),
+    ({"view_type": "custom", "vertical_rotation_deg": float("inf")}, "invalid_rotation"),
+    ({"view_type": "custom", "azimuth": "abc"}, "invalid_rotation"),
+    ({"view_type": "custom", "elevation": float("nan")}, "invalid_rotation"),
+    ({"preset_name": "XY"}, "invalid_preset_name"),
+    ({"view_type": "XY"}, "invalid_view_type"),
+])
+def test_capture_invalid_parameters_before_cst(arguments, error):
+    result = core_modeling.capture_3d_view("missing.cst", **arguments)
+    assert result["error_type"] == error
+    assert result["error"]["phase"] == "validation"
 
-    assert result["status"] == "success"
-    assert captured["history_name"] == "Capture 3D View:Perspective"
-    assert any(
-        line.startswith("Plot.ExportImage") for line in captured["vba_lines"]
-    )
-    assert core_modeling.Path(result["image_path"]).is_file()
+
+def test_capture_rejects_boolean_zoom_before_cst():
+    result = core_modeling.capture_3d_view("missing.cst", zoom=True)
+    assert result["error_type"] == "unsupported_zoom"
+    assert result["error"]["phase"] == "compatibility"
+
+
+def test_capture_immediate_failure_closes_temporarily_opened_project(tmp_path, monkeypatch):
+    path = tmp_path / "model.cst"
+    path.touch()
+    closed = []
+    monkeypatch.setattr(core_session, "open_project", lambda path: {"status": "success"})
+    monkeypatch.setattr(core_session, "get_attached_project", lambda path: object())
+    monkeypatch.setattr(core_session, "close_project", lambda path, **kwargs: closed.append(path) or {})
+    monkeypatch.setattr(core_modeling, "detect_compatibility_profile", lambda: CST2022)
+    result = core_modeling.capture_3d_view(str(path))
+    assert result["error_type"] == "cst_submission_error"
+    assert closed == [str(path)]
 
 
 def test_separate_cleanup_failure_preserves_main_success(monkeypatch) -> None:

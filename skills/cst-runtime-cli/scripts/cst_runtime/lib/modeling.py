@@ -5,6 +5,7 @@ from ..core import modeling as _core
 from ._facade import wrap_core
 
 
+CST_2022_PRESET_AXES = _core.CST_2022_PRESET_AXES
 CST_2022_SOLVER_TYPES = _core.CST_2022_SOLVER_TYPES
 
 
@@ -62,4 +63,4 @@ _PUBLIC_OPERATIONS = (
 for _name in _PUBLIC_OPERATIONS:
     globals()[_name] = wrap_core(getattr(_core, _name))
 
-__all__ = ["CST_2022_SOLVER_TYPES", *_PUBLIC_OPERATIONS]
+__all__ = ["CST_2022_PRESET_AXES", "CST_2022_SOLVER_TYPES", *_PUBLIC_OPERATIONS]

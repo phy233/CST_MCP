@@ -132,7 +132,7 @@ $env:CST_TEST_PROJECT = "D:\path\to\disposable-source.cst"
 
 ```powershell
 $env:CST_TEST_LAUNCH_MODE = "headless"
-.envs\mcp\Scripts\python.exe -m pytest --run-cst --run-cst-solver skills/cst-runtime-cli/tests/test_cst_integration.py::test_13_custom_view_exports_nonempty_png skills/cst-runtime-cli/tests/test_cst_integration.py::test_50_solver_reaches_running_state_then_is_forcibly_stopped skills/cst-runtime-cli/tests/test_cst_session.py::test_save_project_roundtrip_advances_file
+.envs\mcp\Scripts\python.exe -m pytest --run-cst --run-cst-solver skills/cst-runtime-cli/tests/test_cst_integration.py::test_13_capture_views_and_rebuild skills/cst-runtime-cli/tests/test_cst_integration.py::test_50_solver_reaches_running_state_then_is_forcibly_stopped skills/cst-runtime-cli/tests/test_cst_session.py::test_save_project_roundtrip_advances_file
 ```
 
 ## 建模和清理契约

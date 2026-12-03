@@ -1,6 +1,7 @@
 """通过唯一 Worker 和唯一隔离工程执行的真实 CST 2022 集成测试。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import struct
@@ -200,54 +201,99 @@ def test_12_boolean_add_consumes_operand_and_result_can_be_deleted(cst_case: Any
     cst_case.shared.delete_entity(COMPONENT, first)
 
 
-def test_13_custom_view_exports_nonempty_png(cst_case: Any) -> None:
-    """手册记录的 Front 相对旋转必须在真机生成非空 PNG。"""
-    name = cst_case.name("capture")
-    cst_case.require_success(
-        "define-brick",
-        _project_arguments(
-            cst_case,
-            name=name,
-            component=COMPONENT,
-            material="PEC",
-            x_min=100,
-            x_max=102,
-            y_min=100,
-            y_max=101,
-            z_min=100,
-            z_max=103,
-        ),
-    )
-    cst_case.shared.register_entity(COMPONENT, name)
-    assert cst_case.shared.entity_exists(COMPONENT, name)
+def _read_capture_pixels(paths: list[Path]) -> dict[Path, bytes]:
+    """通过 Windows Python 自带的 Tk 解码 PNG，提取全分辨率 RGB 数据。"""
+    import tkinter as tk
 
-    output_dir = Path(cst_case.shared.temp_root) / "screenshots"
-    result = cst_case.require_success(
-        "capture-3d-view",
-        _project_arguments(
-            cst_case,
-            output_dir=str(output_dir),
-            filename_prefix=cst_case.name("custom_view"),
-            view_type="custom",
-            horizontal_rotation_deg=35,
-            vertical_rotation_deg=20,
-        ),
-        timeout=120,
-    )
-    image_path = Path(result["image_path"])
-    assert image_path.is_file(), result
-    assert image_path.stat().st_size > 0, result
-    _assert_png_1920x1080(image_path)
-    metadata_path = Path(result["metadata_path"])
-    assert metadata_path.is_file(), result
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    assert Path(metadata["image_path"]).resolve() == image_path.resolve()
-    assert metadata["image_size"] == {"width": 1920, "height": 1080}
-    assert result["view_params"]["horizontal_rotation_deg"] == 35
-    assert result["view_params"]["vertical_rotation_deg"] == 20
-    assert metadata["view_params"] == result["view_params"]
+    root = tk.Tk()
+    root.withdraw()
+    pixels = {}
+    try:
+        for path in paths:
+            _assert_png_1920x1080(path)
+            photo = tk.PhotoImage(master=root, data=path.read_bytes(), format="png")
+            ppm = root.tk.call(photo.name, "data", "-format", "ppm")
+            header, width_height, max_value, rgb = ppm.split(b"\n", 3)
+            assert (header, width_height, max_value) == (b"P6", b"1920 1080", b"255")
+            assert len(rgb) == 1920 * 1080 * 3
+            pixels[path] = rgb
+    finally:
+        root.destroy()
+    return pixels
 
-    cst_case.shared.delete_entity(COMPONENT, name)
+
+def _pixel_mad(first: bytes, second: bytes) -> float:
+    """返回两幅等尺寸 RGB 图的平均绝对通道差，满量程为 255。"""
+    assert len(first) == len(second)
+    return sum(abs(a - b) for a, b in zip(first, second)) / len(first)
+
+
+def test_13_capture_views_and_rebuild(cst_case: Any) -> None:
+    """真实截图须能区分视角，重复恢复须稳定，完整重建须保留原图。"""
+    # 三轴长度不同的板和偏心凸台，使板面、侧面和斜视图可辨。
+    last_created: dict[str, Any] = {}
+    for suffix, bounds in (("plate", (0, 40, 0, 18, 0, 2)), ("boss", (3, 12, 2, 8, 2, 12))):
+        name = cst_case.name(suffix)
+        xmin, xmax, ymin, ymax, zmin, zmax = bounds
+        last_created = cst_case.require_success("define-brick", _project_arguments(
+            cst_case, name=name, component=COMPONENT, material="PEC",
+            x_min=xmin, x_max=xmax, y_min=ymin, y_max=ymax, z_min=zmin, z_max=zmax,
+        ))
+        cst_case.shared.register_entity(COMPONENT, name)
+
+    output_dir = cst_case.shared.temp_root / "screenshots"
+    original_files = {}
+
+    def capture(**view) -> Path:
+        result = cst_case.require_success("capture-3d-view", _project_arguments(
+            cst_case, output_dir=str(output_dir), **view,
+        ), timeout=120)
+        image_path = Path(result["image_path"])
+        metadata = json.loads(Path(result["metadata_path"]).read_text(encoding="utf-8"))
+        assert Path(metadata["image_path"]) == image_path
+        assert metadata["view_params"] == result["view_params"]
+        assert metadata["image_size"] == {"width": 1920, "height": 1080}
+        assert image_path not in original_files
+        original_files[image_path] = (image_path.stat().st_mtime_ns, hashlib.sha256(image_path.read_bytes()).digest())
+        return image_path
+
+    project_args = _project_arguments(cst_case)
+    before_history_sha256 = last_created.get("after_snapshot_sha256")
+    assert before_history_sha256, last_created
+    prior = capture(preset_name="Perspective")
+    comparisons = []
+    for target in ("Front", "Top", "Perspective"):
+        first = capture(preset_name=target)
+        second = capture(preset_name=target)
+        comparisons.append((target, second, first, prior))
+        prior = second
+
+    # 从 Front 转动模型 +90°，独立的 Right 预设给出参考图。
+    right = capture(preset_name="Right")
+    front = capture(preset_name="Front")
+    rotated = capture(view_type="custom", horizontal_rotation_deg=90, vertical_rotation_deg=0)
+    comparisons.append(("Front → custom(90, 0)", rotated, right, front))
+    pixels = _read_capture_pixels(list(original_files))
+    for label, actual, expected, other in comparisons:
+        same = _pixel_mad(pixels[actual], pixels[expected])
+        different = _pixel_mad(pixels[actual], pixels[other])
+        # ref_0 开启工作平面网格时，ZoomToStructure 的 1–2 px 微小缩放偏移会带来约 3–8 的同视角 MAD，而跨视角差异在 25–70 以上。
+        assert same < 12.0 and different > max(15.0, same * 3.0), (label, same, different)
+
+    rebuilt = cst_case.require_success("rebuild-model", {**project_args, "full_rebuild": True}, timeout=180)
+    assert rebuilt["model_rebuilt"] and rebuilt["full_rebuild"]
+    for path, original in original_files.items():
+        assert (path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).digest()) == original, path
+
+    boss_name = cst_case.name("boss")
+    deleted_boss = cst_case.require_success(
+        "delete-entity",
+        _project_arguments(cst_case, component=COMPONENT, name=boss_name),
+    )
+    assert deleted_boss.get("before_snapshot_sha256") == before_history_sha256, deleted_boss
+    assert not cst_case.shared.entity_exists(COMPONENT, boss_name)
+    cst_case.shared.forget_entity(COMPONENT, boss_name)
+    cst_case.shared.delete_entity(COMPONENT, cst_case.name("plate"))
 
 
 def test_20_array_batch_creates_and_deletes_every_instance(cst_case: Any) -> None:

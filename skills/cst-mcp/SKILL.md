@@ -22,6 +22,12 @@ description: 通过已连接的 CST MCP 检查和操作具体 CST 工程、运�
 - 每次调用先检查 `terminal` 和 `await_user_decision`，再判断 `status`、`error_type`、`message` 和关键输出，不以进程退出码或传输成功代替业务成功。
 - 用户批准重复建模模板或优化任务卡后，可以在已批准的对象、范围、预算和停止条件内连续执行；改变拓扑、目标、硬边界、预算或工程路径时重新交给用户决定。
 
+## 建模视图截图
+
+对于厚度沿 Z 的 XY 平面结构，选 `Front` 可从 +Z 正看板面，选 `Top` 会从 +Y 看到板边。其余预设的观察方向见截图工具的 `preset_name` 说明。自定义视图用 `view_type="custom"`，省略 `preset_name` 或指定 `Front`。先水平、后垂直绕屏幕轴转动模型。从 Front 单独旋转时，水平 +90° 对应 Right，垂直 +90° 对应 Bottom。
+
+截图立即导出当前已执行的几何。建模批次中尚未提交的修改会在提交后才出现在截图里。`view_params.axis_convention` 给出预设的屏幕方向，自定义视图记录旋转前的 Front 坐标。
+
 ## 成功信任与必要检查
 
 批量建模时，按需读取 [模板建立与批量调用](references/batch-modeling.md)：主流程是先建立若干种样板，再用 `copy-template`（复制已有样板）复制并平移已有实体，不逐位置重新创建样板几何。模板契约未知时使用 `list-unit-builders`；`create-brick-template`（创建方块样板后复制）仅是每个 code 建立一次方块样板的便捷入口。两者都是 `build-array` 的 `builder_id` 取值，都只准备一次样板，逐位置仅复制和平移。将样板与位移分别放入 `units`、`elements`，批次串行执行；成功后保存，失败时不得直接重复提交。
