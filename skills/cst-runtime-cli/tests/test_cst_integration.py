@@ -246,6 +246,8 @@ def test_13_custom_view_exports_nonempty_png(cst_case: Any) -> None:
     assert result["view_params"]["horizontal_rotation_deg"] == 35
     assert result["view_params"]["vertical_rotation_deg"] == 20
     assert metadata["view_params"] == result["view_params"]
+    if cst_case.shared.launch_mode == "compact":
+        cst_case.shared.require_expected_window()
 
     cst_case.shared.delete_entity(COMPONENT, name)
 

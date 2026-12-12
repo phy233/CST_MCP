@@ -9,12 +9,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
-@pytest.mark.parametrize("launch_mode", ["headless", "minimized"])
+@pytest.mark.parametrize("launch_mode", ["compact", "headless", "minimized"])
 def test_open_project_falls_back_when_constructor_pid_handoff_fails(monkeypatch, tmp_path, launch_mode):
     """构造器 PID 交接时只连接启动后唯一新增的 DE。"""
     from cst_runtime.core import session
 
     monkeypatch.setenv("CST_LAUNCH_MODE", launch_mode)
+    watched = []
+    monkeypatch.setattr(session, "watch_compact_window", watched.append)
     project_path = tmp_path / "working.cst"
     project_path.write_bytes(b"")
 
@@ -30,6 +32,7 @@ def test_open_project_falls_back_when_constructor_pid_handoff_fails(monkeypatch,
             return object()
 
     live = LiveDE()
+    live.pid = lambda: 11308
     pid_snapshots = iter(([41], [41], [41, 11308], [41, 11308]))
     connected_pids = []
     monkeypatch.setattr(
@@ -64,16 +67,19 @@ def test_open_project_falls_back_when_constructor_pid_handoff_fails(monkeypatch,
         session._abs_project_path(str(project_path))
     ]
     assert connected_pids == [11308]
+    assert watched == ([11308] if launch_mode == "compact" else [])
     assert registered.environment is live
     assert registered.runtime_owned is True
 
 
-@pytest.mark.parametrize("launch_mode", ["headless", "minimized"])
+@pytest.mark.parametrize("launch_mode", ["compact", "headless", "minimized"])
 def test_open_project_falls_back_on_open_pid_handoff(monkeypatch, tmp_path, launch_mode):
     """构造成功但 open_project 报 PID 错误时，换新句柄重试打开。"""
     from cst_runtime.core import session
 
     monkeypatch.setenv("CST_LAUNCH_MODE", launch_mode)
+    watched = []
+    monkeypatch.setattr(session, "watch_compact_window", watched.append)
     project_path = tmp_path / "working.cst"
     project_path.write_bytes(b"")
 
@@ -101,6 +107,7 @@ def test_open_project_falls_back_on_open_pid_handoff(monkeypatch, tmp_path, laun
             return object()
 
     live = LiveDE()
+    live.pid = 8930
     pid_snapshots = iter(([41], [41], [41, 8920, 8930]))
     connected_pids = []
     monkeypatch.setattr(
@@ -127,6 +134,7 @@ def test_open_project_falls_back_on_open_pid_handoff(monkeypatch, tmp_path, laun
     assert live.quiet is True
     assert live.opened_path == str(project_path)
     assert connected_pids == [8930]
+    assert watched == ([8920, 8930] if launch_mode == "compact" else [])
 
 
 def test_open_project_keeps_non_pid_failure(monkeypatch, tmp_path):
@@ -174,6 +182,8 @@ def test_worker_exit_releases_only_idle_owned_background_environments(monkeypatc
     leases = {}
     for name, mode, owned, running in (
         ("idle", "headless", True, False),
+        ("compact", "compact", True, False),
+        ("busy", "compact", True, True),
         ("minimized", "minimized", True, False),
         ("solving", "headless", True, True),
         ("external", None, False, False),
@@ -185,7 +195,7 @@ def test_worker_exit_releases_only_idle_owned_background_environments(monkeypatc
     monkeypatch.setattr(session, "_OPENED_PROJECTS", projects)
     monkeypatch.setattr(session, "_OPENED_DESIGN_ENVIRONMENTS", leases)
     session.close_worker_environments()
-    assert closed == ["idle", "minimized"]
+    assert closed == ["idle", "compact", "minimized"]
 
 
 def test_open_project_keeps_non_pid_constructor_failure(monkeypatch, tmp_path):

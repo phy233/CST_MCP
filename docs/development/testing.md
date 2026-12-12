@@ -126,6 +126,15 @@ $env:CST_TEST_PROJECT = "D:\path\to\disposable-source.cst"
 
 测试不会执行全局 CST 进程清理，也不会终止与测试工程无关的用户进程。
 
+在普通 PowerShell 中验证 Windows 默认的静默小窗行为。夹具只观察 `compact` 窗口，
+检查工程打开、截图和保存后主窗口可见，大小符合预期，未最大化、未置顶且未占用前台。
+测试时请保持终端在前台，确认原先打开的 CST 工程已关闭。
+
+```powershell
+$env:CST_TEST_LAUNCH_MODE = "compact"
+.envs\mcp\Scripts\python.exe -m pytest --run-cst skills/cst-runtime-cli/tests/test_cst_integration.py::test_13_custom_view_exports_nonempty_png skills/cst-runtime-cli/tests/test_cst_session.py::test_save_project_roundtrip_advances_file
+```
+
 可在普通 PowerShell 中指定 `$env:CST_TEST_LAUNCH_MODE = "headless"` 或
 `"minimized"` 后运行同一组真机测试。夹具只观察这两种模式的窗口状态。
 例如，以下命令使用工程副本验证截图、求解器启停、保存与关闭。

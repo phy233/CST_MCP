@@ -148,13 +148,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-mcp.ps1
 
 ### CST 窗口模式
 
-MCP 和 CLI 新建工程或打开已有工程时，默认让 CST 在后台运行。需要人工查看模型时，可在 `.cst_config.json` 已有的 `runtime` 对象中加入 `"launch_mode": "gui"`。三种模式均适用于 CST 2022。
+Windows 下，MCP 和 CLI 自行启动的 CST 默认以静默小窗显示。可在 `.cst_config.json` 的 `runtime` 对象中设置 `"launch_mode": "headless"` 等选项。
 
 | `runtime.launch_mode` | 启动效果 |
 | --- | --- |
-| `headless`（默认） | 隐藏主窗口，开启静默模式抑制提示框。 |
+| `compact`（Windows 默认） | 静默运行，主窗口在当前显示器的右下角显示，尽量保留终端或 Agent 的焦点。 |
+| `headless`（其他平台默认） | 隐藏主窗口，开启静默模式抑制提示框。 |
 | `minimized` | 主窗口最小化，开启静默模式。 |
 | `gui` | 正常显示主窗口，方便交互调试。 |
+
+`compact` 仅适用于 Windows。CST 先最小化启动，Runtime 开启静默模式后以不激活的方式显示小窗。目标宽高各为所在显示器工作区的一半，最大 960 × 640，实际尺寸受 CST 最小窗口限制。若 CST 再次最大化或抢占前台，Runtime 会尝试将其退回小窗。窗口事件异步处理，仍可能短暂闪现。需要手动操作时请选 `gui`。
 
 也可在启动 MCP 或 CLI 的 PowerShell 中设置 `$env:CST_LAUNCH_MODE = "gui"`。环境变量优先于文件配置。要切换已经打开的工程，请先保存并关闭，再以新模式打开。接管已有 CST 会话时沿用该窗口的状态。
 

@@ -16,6 +16,7 @@ from .compatibility import (
     design_environment_pid,
     running_design_environment_pids,
 )
+from .compatibility.window import watch_compact_window
 from .errors import error_response
 from .environment import get_launch_mode
 from .utils import abs_project_path as _abs_project_path
@@ -53,7 +54,7 @@ def get_attached_project(project_path: str) -> dict[str, Any] | None:
 def close_worker_environments() -> None:
     """Worker 退出时释放自己创建的后台会话，保留仍在求解的工程。"""
     for path, lease in _OPENED_DESIGN_ENVIRONMENTS.items():
-        if not lease.runtime_owned or lease.launch_mode not in ("headless", "minimized"):
+        if not lease.runtime_owned or lease.launch_mode not in ("compact", "headless", "minimized"):
             continue
         try:
             if _OPENED_PROJECTS[path].modeler.is_solver_running():
@@ -136,7 +137,9 @@ def _connect_unique_new_design_environment(
         time.sleep(0.5)
 
 
-def _configure_owned_environment(environment: Any, launch_mode: str) -> None:
+def _configure_owned_environment(
+    environment: Any, launch_mode: str, baseline_pids: set[int],
+) -> None:
     if launch_mode != "gui":
         try:
             environment.set_quiet_mode(True)
@@ -144,6 +147,11 @@ def _configure_owned_environment(environment: Any, launch_mode: str) -> None:
             with suppress(Exception):
                 environment.close()
             raise
+    if launch_mode == "compact":
+        # 即便启动器发生 PID 交接，也只处理本次启动后新增的 DE。
+        pid = design_environment_pid(environment)
+        if pid and pid > 0 and pid not in baseline_pids:
+            watch_compact_window(pid)
 
 
 def _create_or_connect_design_environment(
@@ -164,7 +172,7 @@ def _create_or_connect_design_environment(
         pid = design_environment_pid(environment)
         if pid is not None:
             candidates_baseline.add(pid)
-        _configure_owned_environment(environment, launch_mode)
+        _configure_owned_environment(environment, launch_mode, baseline_pids)
     except Exception as exc:
         if "pid" not in str(exc).casefold():
             raise
@@ -173,7 +181,7 @@ def _create_or_connect_design_environment(
             deadline=time.monotonic() + max(timeout_seconds, 0.0),
             original_error=exc,
         )
-        _configure_owned_environment(environment, launch_mode)
+        _configure_owned_environment(environment, launch_mode, baseline_pids)
     return environment, baseline_pids
 
 
@@ -202,7 +210,7 @@ def _open_project_with_pid_handoff_fallback(
             deadline=deadline,
             original_error=exc,
         )
-        _configure_owned_environment(replacement, launch_mode)
+        _configure_owned_environment(replacement, launch_mode, baseline_pids)
         try:
             return replacement.open_project(normalized_project), replacement
         except Exception:

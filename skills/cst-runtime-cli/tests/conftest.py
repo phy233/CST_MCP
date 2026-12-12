@@ -11,6 +11,7 @@ import time
 import uuid
 import ctypes
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -193,7 +194,24 @@ def _window_state(process: dict[str, Any]) -> dict[str, Any]:
     window_handle = ctypes.c_void_p(handle)
     state["window_visible"] = bool(user32.IsWindowVisible(window_handle))
     state["window_minimized"] = bool(user32.IsIconic(window_handle))
+    state["window_maximized"] = bool(user32.IsZoomed(window_handle))
+    state["topmost"] = bool(user32.GetWindowLongW(window_handle, -20) & 0x8)
+    foreground = ctypes.WinDLL("user32").GetForegroundWindow
+    foreground.restype = wintypes.HWND
+    state["foreground"] = foreground() == handle
+    rect = wintypes.RECT()
+    if user32.GetWindowRect(window_handle, ctypes.byref(rect)):
+        state["window_size"] = (rect.right - rect.left, rect.bottom - rect.top)
     return state
+
+
+def _is_compact(state: dict[str, Any]) -> bool:
+    width, height = state.get("window_size", (0, 0))
+    return (
+        state["window_visible"] and not state["window_minimized"]
+        and not state["window_maximized"] and not state["topmost"]
+        and not state["foreground"] and 0 < width <= 960 and 0 < height <= 640
+    )
 
 
 def _restore_design_environment_window(process: dict[str, Any]) -> dict[str, Any]:
@@ -248,6 +266,10 @@ def _open_project_checking_window(
                 matched_process = None
                 observed_processes = _new_design_environment_processes(baseline_pids)
                 for process in observed_processes:
+                    if launch_mode == "compact":
+                        if _is_compact(process):
+                            matched_process = process
+                        continue
                     if launch_mode != "gui":
                         if launch_mode == "headless":
                             assert not process["window_visible"], process
@@ -388,7 +410,9 @@ class SharedCSTProject:
         ]
         assert len(matches) == 1, matches
         state = matches[0]
-        if self.launch_mode == "headless":
+        if self.launch_mode == "compact":
+            assert _is_compact(state), state
+        elif self.launch_mode == "headless":
             assert not state["window_visible"], state
         else:
             assert state["window_visible"], state
