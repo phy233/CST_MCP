@@ -272,6 +272,8 @@ def test_13_capture_views_and_rebuild(cst_case: Any) -> None:
     right = capture(preset_name="Right")
     front = capture(preset_name="Front")
     rotated = capture(view_type="custom", horizontal_rotation_deg=90, vertical_rotation_deg=0)
+    if cst_case.shared.launch_mode == "compact":
+        cst_case.shared.require_expected_window()
     comparisons.append(("Front → custom(90, 0)", rotated, right, front))
     pixels = _read_capture_pixels(list(original_files))
     for label, actual, expected, other in comparisons:

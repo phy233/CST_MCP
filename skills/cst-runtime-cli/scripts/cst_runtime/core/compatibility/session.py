@@ -56,7 +56,8 @@ def create_design_environment(launch_mode: str | None = None) -> Any:
     mode = get_launch_mode() if launch_mode is None else launch_mode
     design_environment = _interface().DesignEnvironment
     if mode != "gui":
-        option = {"headless": "--hide", "minimized": "--i"}[mode]
+        # 小窗先以最小化状态启动，待确定 DE 归属并开启静默后再无焦点显示。
+        option = {"headless": "--hide", "minimized": "--i", "compact": "--i"}[mode]
         return design_environment.new(options=[option])
     try:
         return design_environment()

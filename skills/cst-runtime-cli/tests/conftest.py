@@ -11,6 +11,7 @@ import time
 import uuid
 import ctypes
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -189,11 +190,44 @@ def _window_state(process: dict[str, Any]) -> dict[str, Any]:
         state["window_minimized"] = False
         return state
 
-    user32 = ctypes.windll.user32
+    from cst_runtime.core.compatibility.window import _MonitorInfo
+
+    user32 = ctypes.WinDLL("user32")
     window_handle = ctypes.c_void_p(handle)
     state["window_visible"] = bool(user32.IsWindowVisible(window_handle))
     state["window_minimized"] = bool(user32.IsIconic(window_handle))
+    state["window_maximized"] = bool(user32.IsZoomed(window_handle))
+    state["topmost"] = bool(user32.GetWindowLongW(window_handle, -20) & 0x8)
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    state["foreground"] = user32.GetForegroundWindow() == handle
+    rect = wintypes.RECT()
+    if user32.GetWindowRect(window_handle, ctypes.byref(rect)):
+        state["window_size"] = (rect.right - rect.left, rect.bottom - rect.top)
+        user32.MonitorFromWindow.restype = wintypes.HANDLE
+        monitor = user32.MonitorFromWindow(window_handle, 2)
+        info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
+        if user32.GetMonitorInfoW(wintypes.HANDLE(monitor), ctypes.byref(info)):
+            work = info.rcWork
+            state["work_area"] = (work.left, work.top, work.right, work.bottom)
+            state["window_rect"] = (rect.left, rect.top, rect.right, rect.bottom)
     return state
+
+
+def _is_compact(state: dict[str, Any]) -> bool:
+    if "window_rect" not in state:
+        return False
+    left, top, right, bottom = state["work_area"]
+    x, y, x2, y2 = state["window_rect"]
+    # CST 最小尺寸可能超过目标，检查工作区内实际覆盖的右下角区域。
+    width = (right - left) // 2
+    height = (bottom - top) // 2
+    return (
+        state["window_visible"] and not state["window_minimized"]
+        and not state["window_maximized"] and not state["topmost"]
+        and not state["foreground"]
+        and abs(right - x - width) <= 2 and abs(bottom - y - height) <= 2
+        and x2 >= right - 2 and y2 >= bottom - 2
+    )
 
 
 def _restore_design_environment_window(process: dict[str, Any]) -> dict[str, Any]:
@@ -248,6 +282,10 @@ def _open_project_checking_window(
                 matched_process = None
                 observed_processes = _new_design_environment_processes(baseline_pids)
                 for process in observed_processes:
+                    if launch_mode == "compact":
+                        if _is_compact(process):
+                            matched_process = process
+                        continue
                     if launch_mode != "gui":
                         if launch_mode == "headless":
                             assert not process["window_visible"], process
@@ -388,7 +426,9 @@ class SharedCSTProject:
         ]
         assert len(matches) == 1, matches
         state = matches[0]
-        if self.launch_mode == "headless":
+        if self.launch_mode == "compact":
+            assert _is_compact(state), state
+        elif self.launch_mode == "headless":
             assert not state["window_visible"], state
         else:
             assert state["window_visible"], state

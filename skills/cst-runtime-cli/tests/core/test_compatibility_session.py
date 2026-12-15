@@ -14,7 +14,12 @@ def test_background_modes_use_config_and_environment_override(monkeypatch, tmp_p
     monkeypatch.delenv("CST_LAUNCH_MODE", raising=False)
     creator = SimpleNamespace(new=lambda *, options: options)
     monkeypatch.setattr(session, "_interface", lambda: SimpleNamespace(DesignEnvironment=creator))
-    assert session.create_design_environment() == ["--hide"]
+    with monkeypatch.context() as platform:
+        platform.setattr("sys.platform", "win32")
+        assert session.get_launch_mode() == "compact"
+        assert session.create_design_environment() == ["--i"]
+        platform.setattr("sys.platform", "linux")
+        assert session.create_design_environment() == ["--hide"]
     config.write_text('{"runtime": {"launch_mode": "minimized"}}', encoding="utf-8")
     assert session.create_design_environment() == ["--i"]
     monkeypatch.setenv("CST_LAUNCH_MODE", "headless")

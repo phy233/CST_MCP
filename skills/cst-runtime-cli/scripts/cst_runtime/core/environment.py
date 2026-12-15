@@ -47,9 +47,10 @@ def get_launch_mode() -> str:
     if mode is None:
         configured = os.environ.get("CST_MCP_CONFIG")
         config = load_cst_config(config_path=Path(configured) if configured else None)
-        mode = config.get("runtime", {}).get("launch_mode", "headless")
-    if mode not in ("headless", "minimized", "gui"):
-        raise ValueError(f"CST 启动模式 {mode!r} 无效，可选 headless、minimized 或 gui")
+        default = "compact" if sys.platform == "win32" else "headless"
+        mode = config.get("runtime", {}).get("launch_mode", default)
+    if mode not in ("compact", "headless", "minimized", "gui"):
+        raise ValueError(f"CST 启动模式 {mode!r} 无效，可选 compact、headless、minimized 或 gui")
     return mode
 
 
