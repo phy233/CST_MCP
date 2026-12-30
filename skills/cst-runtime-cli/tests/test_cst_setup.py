@@ -120,16 +120,20 @@ def test_define_plane_wave_readback(cst_case: Any) -> None:
 
 
 def test_define_mesh_success(cst_case: Any) -> None:
-    cst_case.require_success(
+    result = cst_case.require_success(
         "define-mesh",
         project_arguments(
             cst_case,
-            steps_per_wave_near=5,
-            steps_per_wave_far=5,
-            steps_per_box_near=5,
-            steps_per_box_far=1,
+            steps_per_wave_near=15,
+            steps_per_wave_far=10,
+            steps_per_box_near=20,
+            steps_per_box_far=2,
+            edge_refinement_ratio=6,
+            edge_refinement_buffer_lines=4,
+            merge_thin_pec_layer_fixpoints=True,
         ),
     )
+    assert result.get("compatibility", {}).get("not_applied") == {"use_gpu": True}, result
 
 
 def test_define_solver_and_change_type(cst_case: Any) -> None:
@@ -164,6 +168,10 @@ def test_set_solver_acceleration_and_mesh_step(cst_case: Any) -> None:
     cst_case.require_success(
         "set-solver-acceleration",
         project_arguments(cst_case, use_parallelization=False, max_threads=4),
+    )
+    cst_case.require_success(
+        "set-solver-acceleration",
+        project_arguments(cst_case, hardware_accel=False),
     )
     cst_case.require_success(
         "set-mesh-minimum-step-number",
@@ -208,9 +216,22 @@ def test_farfield_monitor_create_list_delete(cst_case: Any) -> None:
 
 
 def test_efield_and_hfield_monitor_lifecycle(cst_case: Any) -> None:
+    subvol_name = cst_case.name("efield_sub")
     cst_case.require_success(
         "set-efield-monitor",
         project_arguments(cst_case, start_freq=8, end_freq=8, step=1),
+    )
+    cst_case.require_success(
+        "set-efield-monitor",
+        project_arguments(
+            cst_case,
+            start_freq=10,
+            end_freq=10,
+            step=1,
+            dimension="Volume",
+            subvolume=[-50, 50, -40, 40, 10, 20],
+            name=subvol_name,
+        ),
     )
     cst_case.require_success(
         "set-field-monitor",
@@ -227,9 +248,9 @@ def test_efield_and_hfield_monitor_lifecycle(cst_case: Any) -> None:
         listed = cst_case.require_success("list-monitors", project_arguments(cst_case))
         return [item["name"] for item in listed.get("monitors", [])]
 
-    for monitor_name in ("e-field (f=8)", "h-field (f=8)"):
+    for monitor_name in ("e-field (f=8)", subvol_name, "h-field (f=8)"):
         assert monitor_name in listed_names(), monitor_name
-    for monitor_name in ("e-field (f=8)", "h-field (f=8)"):
+    for monitor_name in ("e-field (f=8)", subvol_name, "h-field (f=8)"):
         cst_case.require_success(
             "delete-monitor",
             project_arguments(cst_case, monitor_name=monitor_name),

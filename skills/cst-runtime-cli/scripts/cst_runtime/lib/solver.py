@@ -28,6 +28,8 @@ from ..core.simulation import set_frequency_range as _set_frequency_range
 from ..core.simulation import rebuild_structure as _rebuild_structure
 from ..core.simulation import delete_results as _delete_results
 from ..core.simulation import get_solver_type as _get_solver_type
+from ..core.simulation import get_stimulation_port as _get_stimulation_port
+from ..core.simulation import set_hardware_acceleration as _set_hardware_acceleration
 from ..core.solver_diagnostics import (
     capture_solver_log_baseline as _capture_solver_log_baseline,
     load_solver_log_baseline as _load_solver_log_baseline,
@@ -242,6 +244,34 @@ def get_solver_type(project_path: str) -> OperationResult:
         RuntimeError: 如果无法获取求解器类型时抛出
     """
     return call_core(_get_solver_type, project_path)
+
+
+def get_stimulation_port(project_path: str) -> OperationResult:
+    """只读读取时域求解器当前激励端口（``Solver.GetStimulationPort``），不新增 History 条目。
+
+    返回值 ``stimulation_port`` 含义（依据 CST 2022 Solver Object 官方手册）：
+        - ``-2``：平面波激励（``meaning="plane_wave"``）
+        - ``-1``：全部端口（``meaning="all"``）
+        - ``0``：选定端口列表（``meaning="selected"``）
+        - ``> 0``：单个指定端口编号（``meaning="port"``，如 ``1`` 表示 Port 1）
+
+    Args:
+        project_path: .cst 文件的路径
+
+    Returns:
+        OperationResult，成功时包含 ``stimulation_port`` (int) 与 ``meaning`` (str) 字段。
+    """
+    return call_core(_get_stimulation_port, project_path)
+
+
+def set_hardware_acceleration(project_path: str, enable: bool) -> OperationResult:
+    """独立切换 ``Solver.HardwareAcceleration``，保持线程数、分布式计算和 MPI 原设置不变。
+
+    Args:
+        project_path: .cst 文件的路径
+        enable: True 开启硬件加速，False 关闭硬件加速
+    """
+    return call_core(_set_hardware_acceleration, project_path, enable=enable)
 
 
 def _abs_project_path(project_path: str) -> str:

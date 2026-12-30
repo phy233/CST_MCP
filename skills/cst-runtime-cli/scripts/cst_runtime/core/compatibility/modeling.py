@@ -360,6 +360,35 @@ def background_vba(
     return CompatibleVBA(tuple(lines), resolved.label)
 
 
+def _require_int(value: Any, name: str, *, minimum: int = 1) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{name} 必须是整数")
+    if value < minimum:
+        raise ValidationError(f"{name} 必须是不小于 {minimum} 的整数")
+    return value
+
+
+def _require_finite_number(value: Any, name: str, *, minimum: float | None = None, exclusive_min: float | None = None) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValidationError(f"{name} 必须是有限数值")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise ValidationError(f"{name} 必须是有限数值")
+    if minimum is not None and numeric < minimum:
+        raise ValidationError(f"{name} 必须不小于 {minimum}")
+    if exclusive_min is not None and numeric <= exclusive_min:
+        raise ValidationError(f"{name} 必须大于 {exclusive_min}")
+    return value
+
+
+def _require_optional_bool(value: Any, name: str) -> bool | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ValidationError(f"{name} 必须是布尔值")
+    return value
+
+
 def mesh_vba(
     *,
     steps_per_wave_near: int,
@@ -368,76 +397,139 @@ def mesh_vba(
     steps_per_box_far: int,
     edge_refinement_ratio: int,
     edge_refinement_buffer_lines: int,
-    ratio_limit_geometry: int,
+    ratio_limit_geometry: int | float,
     equilibrate_value: float,
     use_gpu: bool,
+    merge_thin_pec_layer_fixpoints: bool | None = None,
+    anisotropic_curvature_refinement: bool | None = None,
     profile: CompatibilityProfile | None = None,
 ) -> CompatibleVBA:
     resolved = _profile(profile)
+    steps_per_wave_near = _require_int(steps_per_wave_near, "steps_per_wave_near", minimum=1)
+    steps_per_wave_far = _require_int(steps_per_wave_far, "steps_per_wave_far", minimum=1)
+    steps_per_box_near = _require_int(steps_per_box_near, "steps_per_box_near", minimum=1)
+    steps_per_box_far = _require_int(steps_per_box_far, "steps_per_box_far", minimum=1)
+    edge_refinement_ratio = _require_int(edge_refinement_ratio, "edge_refinement_ratio", minimum=1)
+    edge_refinement_buffer_lines = _require_int(
+        edge_refinement_buffer_lines,
+        "edge_refinement_buffer_lines",
+        minimum=0,
+    )
+    ratio_limit_geometry = _require_finite_number(
+        ratio_limit_geometry,
+        "ratio_limit_geometry",
+        exclusive_min=0.0,
+    )
+    equilibrate_value = _require_finite_number(
+        equilibrate_value,
+        "equilibrate_value",
+        minimum=1.0,
+    )
+    if not isinstance(use_gpu, bool):
+        raise ValidationError("use_gpu 必须是布尔值")
+    merge_thin_pec = _require_optional_bool(
+        merge_thin_pec_layer_fixpoints,
+        "merge_thin_pec_layer_fixpoints",
+    )
+    aniso_curv = _require_optional_bool(
+        anisotropic_curvature_refinement,
+        "anisotropic_curvature_refinement",
+    )
+
+    edge_refine_enabled = edge_refinement_ratio > 1
+    wave_same_as_near = "1" if steps_per_wave_far == steps_per_wave_near else "0"
+    box_same_as_near = "1" if steps_per_box_far == steps_per_box_near else "0"
+
     if resolved.is_2022:
         _reject_nondefault(
             resolved,
-            "mesh.modern_refinement",
-            {
-                "steps_per_wave_far": (steps_per_wave_far, 5),
-                "steps_per_box_far": (steps_per_box_far, 1),
-                "edge_refinement_ratio": (edge_refinement_ratio, 2),
-                "edge_refinement_buffer_lines": (edge_refinement_buffer_lines, 3),
-                "use_gpu": (use_gpu, True),
-            },
-            "mesh.modern_refinement",
+            "mesh.gpu_matrix_calculation",
+            {"use_gpu": (use_gpu, True)},
+            "mesh.set_gpu_for_matrix_calculation_disabled",
+        )
+        # CST 2022.5 实测：仅写 With Mesh 不会同步更新 Hex 的 MeshSettings
+        # （例如 EdgeRefinementRatio 与 StepsPerWaveNear/Far 保持旧值）。
+        # 因此同步写入 PBA Mesh 对象与 Hex MeshSettings，保证重建后一致生效。
+        lines = [
+            "With Mesh",
+            '    .MeshType "PBA"',
+            f'    .LinesPerWavelength "{steps_per_wave_near}"',
+            f'    .MinimumStepNumber "{steps_per_box_near}"',
+            '    .UseRatioLimit "True"',
+            f'    .RatioLimit "{ratio_limit_geometry}"',
+            '    .EquilibrateMesh "True"',
+            f'    .EquilibrateMeshRatio "{equilibrate_value}"',
+            '    .UsePecEdgeModel "True"',
+            '    .PointAccEnhancement "0"',
+            f'    .AutomeshRefineAtPecLines "{_bool(edge_refine_enabled)}", "{edge_refinement_ratio}"',
+        ]
+        if merge_thin_pec is not None:
+            lines.append(f'    .MergeThinPECLayerFixpoints "{_bool(merge_thin_pec)}"')
+        if aniso_curv is not None:
+            lines.append(f'    .AnisotropicCurvatureRefinement "{_bool(aniso_curv)}"')
+        lines.extend(
+            [
+                "End With",
+                "With MeshSettings",
+                '    .SetMeshType "Hex"',
+                f'    .Set "StepsPerWaveNear", "{steps_per_wave_near}"',
+                f'    .Set "StepsPerWaveFar", "{steps_per_wave_far}"',
+                f'    .Set "WavelengthRefinementSameAsNear", "{wave_same_as_near}"',
+                f'    .Set "StepsPerBoxNear", "{steps_per_box_near}"',
+                f'    .Set "StepsPerBoxFar", "{steps_per_box_far}"',
+                f'    .Set "GeometryRefinementSameAsNear", "{box_same_as_near}"',
+                '    .Set "UseRatioLimitGeometry", "1"',
+                f'    .Set "RatioLimitGeometry", "{ratio_limit_geometry}"',
+                f'    .Set "EdgeRefinementOn", "{"1" if edge_refine_enabled else "0"}"',
+                '    .Set "EdgeRefinementPolicy", "1"',
+                f'    .Set "EdgeRefinementRatio", "{edge_refinement_ratio}"',
+                f'    .Set "EdgeRefinementBufferLines", "{edge_refinement_buffer_lines}"',
+                '    .Set "EquilibrateOn", "1"',
+                f'    .Set "Equilibrate", "{equilibrate_value}"',
+                "End With",
+            ]
         )
         return CompatibleVBA(
-            (
-                "With Mesh",
-                '    .MeshType "PBA"',
-                f'    .LinesPerWavelength "{steps_per_wave_near}"',
-                f'    .MinimumStepNumber "{steps_per_box_near}"',
-                '    .UseRatioLimit "True"',
-                f'    .RatioLimit "{ratio_limit_geometry}"',
-                '    .EquilibrateMesh "True"',
-                f'    .EquilibrateMeshRatio "{equilibrate_value}"',
-                '    .UsePecEdgeModel "True"',
-                '    .PointAccEnhancement "0"',
-                '    .AutomeshRefineAtPecLines "True", "2"',
-                "End With",
-            ),
+            tuple(lines),
             "cst2022",
-            not_applied={
-                "steps_per_wave_far": steps_per_wave_far,
-                "steps_per_box_far": steps_per_box_far,
-                "edge_refinement_ratio": edge_refinement_ratio,
-                "edge_refinement_buffer_lines": edge_refinement_buffer_lines,
-                "use_gpu": use_gpu,
-            },
+            not_applied={"use_gpu": use_gpu},
         )
-    return CompatibleVBA(
-        (
-            'With Mesh',
-            '    .MeshType "PBA"',
-            '    .SetCreator "High Frequency"',
-            "End With",
-            "With MeshSettings",
-            '    .SetMeshType "Hex"',
-            f'    .Set "StepsPerWaveNear", "{steps_per_wave_near}"',
-            f'    .Set "StepsPerWaveFar", "{steps_per_wave_far}"',
-            f'    .Set "StepsPerBoxNear", "{steps_per_box_near}"',
-            f'    .Set "StepsPerBoxFar", "{steps_per_box_far}"',
-            f'    .Set "RatioLimitGeometry", "{ratio_limit_geometry}"',
-            f'    .Set "EdgeRefinementRatio", "{edge_refinement_ratio}"',
-            f'    .Set "EdgeRefinementBufferLines", "{edge_refinement_buffer_lines}"',
-            f'    .Set "Equilibrate", "{equilibrate_value}"',
-            "End With",
-            "With Mesh",
-            '    .ConnectivityCheck "True"',
-            '    .UsePecEdgeModel "True"',
-            '    .PBAVersion "2023042623"',
-            '    .SetCADProcessingMethod "MultiThread22", "-1"',
-            f'    .SetGPUForMatrixCalculationDisabled "{"0" if use_gpu else "1"}"',
-            "End With",
-        ),
-        "cst2026",
-    )
+
+    modern_lines = [
+        "With Mesh",
+        '    .MeshType "PBA"',
+        '    .SetCreator "High Frequency"',
+        "End With",
+        "With MeshSettings",
+        '    .SetMeshType "Hex"',
+        f'    .Set "StepsPerWaveNear", "{steps_per_wave_near}"',
+        f'    .Set "StepsPerWaveFar", "{steps_per_wave_far}"',
+        f'    .Set "WavelengthRefinementSameAsNear", "{wave_same_as_near}"',
+        f'    .Set "StepsPerBoxNear", "{steps_per_box_near}"',
+        f'    .Set "StepsPerBoxFar", "{steps_per_box_far}"',
+        f'    .Set "GeometryRefinementSameAsNear", "{box_same_as_near}"',
+        '    .Set "UseRatioLimitGeometry", "1"',
+        f'    .Set "RatioLimitGeometry", "{ratio_limit_geometry}"',
+        f'    .Set "EdgeRefinementOn", "{"1" if edge_refine_enabled else "0"}"',
+        '    .Set "EdgeRefinementPolicy", "1"',
+        f'    .Set "EdgeRefinementRatio", "{edge_refinement_ratio}"',
+        f'    .Set "EdgeRefinementBufferLines", "{edge_refinement_buffer_lines}"',
+        '    .Set "EquilibrateOn", "1"',
+        f'    .Set "Equilibrate", "{equilibrate_value}"',
+        "End With",
+        "With Mesh",
+        '    .ConnectivityCheck "True"',
+        '    .UsePecEdgeModel "True"',
+        '    .PBAVersion "2023042623"',
+        '    .SetCADProcessingMethod "MultiThread22", "-1"',
+        f'    .SetGPUForMatrixCalculationDisabled "{"0" if use_gpu else "1"}"',
+    ]
+    if merge_thin_pec is not None:
+        modern_lines.append(f'    .MergeThinPECLayerFixpoints "{_bool(merge_thin_pec)}"')
+    if aniso_curv is not None:
+        modern_lines.append(f'    .AnisotropicCurvatureRefinement "{_bool(aniso_curv)}"')
+    modern_lines.append("End With")
+    return CompatibleVBA(tuple(modern_lines), "cst2026")
 
 
 def solver_vba(
@@ -500,62 +592,128 @@ def solver_vba(
 
 def solver_acceleration_vba(
     *,
-    use_parallelization: bool,
-    max_threads: int,
-    max_cpu_devices: int,
-    remote_calc: bool,
-    use_distributed: bool,
-    max_distributed_ports: int,
-    distribute_matrix: bool,
-    mpi_parallel: bool,
-    auto_mpi: bool,
-    hardware_accel: bool,
-    max_gpus: int,
+    use_parallelization: bool | None = None,
+    max_threads: int | None = None,
+    max_cpu_devices: int | None = None,
+    remote_calc: bool | None = None,
+    use_distributed: bool | None = None,
+    max_distributed_ports: int | None = None,
+    distribute_matrix: bool | None = None,
+    mpi_parallel: bool | None = None,
+    auto_mpi: bool | None = None,
+    hardware_accel: bool | None = None,
+    max_gpus: int | None = None,
     profile: CompatibilityProfile | None = None,
 ) -> CompatibleVBA:
+    """生成求解器加速设置 VBA；仅写入显式传入的字段，未传入字段保持工程原值。"""
     resolved = _profile(profile)
+    use_parallelization = _require_optional_bool(use_parallelization, "use_parallelization")
+    remote_calc = _require_optional_bool(remote_calc, "remote_calc")
+    use_distributed = _require_optional_bool(use_distributed, "use_distributed")
+    distribute_matrix = _require_optional_bool(distribute_matrix, "distribute_matrix")
+    mpi_parallel = _require_optional_bool(mpi_parallel, "mpi_parallel")
+    auto_mpi = _require_optional_bool(auto_mpi, "auto_mpi")
+    hardware_accel = _require_optional_bool(hardware_accel, "hardware_accel")
+    if max_threads is not None:
+        max_threads = _require_int(max_threads, "max_threads", minimum=1)
+    if max_cpu_devices is not None:
+        max_cpu_devices = _require_int(max_cpu_devices, "max_cpu_devices", minimum=1)
+    if max_distributed_ports is not None:
+        max_distributed_ports = _require_int(
+            max_distributed_ports,
+            "max_distributed_ports",
+            minimum=1,
+        )
+    if max_gpus is not None:
+        max_gpus = _require_int(max_gpus, "max_gpus", minimum=1)
+
+    if all(
+        value is None
+        for value in (
+            use_parallelization,
+            max_threads,
+            max_cpu_devices,
+            remote_calc,
+            use_distributed,
+            max_distributed_ports,
+            distribute_matrix,
+            mpi_parallel,
+            auto_mpi,
+            hardware_accel,
+            max_gpus,
+        )
+    ):
+        raise ValidationError("至少需要指定一项求解器加速设置")
+
+    not_applied: dict[str, Any] = {}
     if resolved.is_2022:
-        _reject_nondefault(
-            resolved,
-            "solver.acceleration.modern_options",
-            {
-                "max_cpu_devices": (max_cpu_devices, 2),
-                "remote_calc": (remote_calc, False),
-                "max_distributed_ports": (max_distributed_ports, 64),
-                "auto_mpi": (auto_mpi, False),
-                "max_gpus": (max_gpus, 4),
-            },
-            "solver.acceleration.modern_options",
-        )
-    lines = ["With Solver"]
+        modern_checks: dict[str, tuple[Any, Any]] = {}
+        for field_name, value, legacy_default in (
+            ("max_cpu_devices", max_cpu_devices, 2),
+            ("remote_calc", remote_calc, False),
+            ("max_distributed_ports", max_distributed_ports, 64),
+            ("auto_mpi", auto_mpi, False),
+            ("max_gpus", max_gpus, 4),
+        ):
+            if value is not None:
+                modern_checks[field_name] = (value, legacy_default)
+        if modern_checks:
+            _reject_nondefault(
+                resolved,
+                "solver.acceleration.modern_options",
+                modern_checks,
+                "solver.acceleration.modern_options",
+            )
+            for field_name, (value, _default) in modern_checks.items():
+                not_applied[field_name] = value
+        if use_parallelization is not None:
+            not_applied["use_parallelization"] = use_parallelization
+
+    body: list[str] = []
     if resolved.is_2026_or_later:
-        lines.extend(
-            [
-                f'    .UseParallelization "{_bool(use_parallelization)}"',
-                f'    .MaximumNumberOfCPUDevices "{max_cpu_devices}"',
-                f'    .RemoteCalculation "{_bool(remote_calc)}"',
-            ]
+        if use_parallelization is not None:
+            body.append(f'    .UseParallelization "{_bool(use_parallelization)}"')
+        if max_cpu_devices is not None:
+            body.append(f'    .MaximumNumberOfCPUDevices "{max_cpu_devices}"')
+        if remote_calc is not None:
+            body.append(f'    .RemoteCalculation "{_bool(remote_calc)}"')
+    if max_threads is not None:
+        body.append(f'    .MaximumNumberOfThreads "{max_threads}"')
+    if use_distributed is not None:
+        body.append(f'    .UseDistributedComputing "{_bool(use_distributed)}"')
+    if distribute_matrix is not None:
+        body.append(f'    .DistributeMatrixCalculation "{_bool(distribute_matrix)}"')
+    if mpi_parallel is not None:
+        body.append(f'    .MPIParallelization "{_bool(mpi_parallel)}"')
+    if hardware_accel is not None:
+        body.append(f'    .HardwareAcceleration "{_bool(hardware_accel)}"')
+    if resolved.is_2026_or_later:
+        if max_distributed_ports is not None:
+            body.append(
+                f'    .MaxNumberOfDistributedComputingPorts "{max_distributed_ports}"'
+            )
+        if auto_mpi is not None:
+            body.append(f'    .AutomaticMPI "{_bool(auto_mpi)}"')
+        if max_gpus is not None:
+            body.append(f'    .MaximumNumberOfGPUs "{max_gpus}"')
+
+    if not body:
+        unsupported_args = list(not_applied.keys())
+        raise unsupported_feature(
+            "solver.acceleration.modern_options",
+            required_capability="solver.acceleration.modern_options",
+            unsupported_arguments=unsupported_args,
+            message=(
+                f"CST {resolved.major} 无可写入的求解器加速字段，"
+                f"不支持仅设置：{', '.join(unsupported_args)}"
+            ),
         )
-    lines.extend(
-        [
-            f'    .MaximumNumberOfThreads "{max_threads}"',
-            f'    .UseDistributedComputing "{_bool(use_distributed)}"',
-            f'    .DistributeMatrixCalculation "{_bool(distribute_matrix)}"',
-            f'    .MPIParallelization "{_bool(mpi_parallel)}"',
-            f'    .HardwareAcceleration "{_bool(hardware_accel)}"',
-        ]
+
+    return CompatibleVBA(
+        ("With Solver", *body, "End With"),
+        resolved.label,
+        not_applied=not_applied,
     )
-    if resolved.is_2026_or_later:
-        lines.extend(
-            [
-                f'    .MaxNumberOfDistributedComputingPorts "{max_distributed_ports}"',
-                f'    .AutomaticMPI "{_bool(auto_mpi)}"',
-                f'    .MaximumNumberOfGPUs "{max_gpus}"',
-            ]
-        )
-    lines.append("End With")
-    not_applied = {"use_parallelization": use_parallelization} if resolved.is_2022 else {}
-    return CompatibleVBA(tuple(lines), resolved.label, not_applied=not_applied)
 
 
 _FDSOLVER_STIMULATION_ENUMS = {

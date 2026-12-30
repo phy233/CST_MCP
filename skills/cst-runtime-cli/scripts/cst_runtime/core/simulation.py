@@ -13,6 +13,7 @@ from .errors import error_response
 from .compatibility import (
     delete_project_results,
     get_project_solver_type,
+    get_project_stimulation_port,
 )
 from .compatibility.modeling import (
     fdsolver_stimulation_vba,
@@ -206,18 +207,19 @@ def resume_simulation(project_path: str) -> dict[str, Any]:
 
 def set_solver_acceleration(
     project_path: str,
-    use_parallelization: bool = True,
-    max_threads: int = 1024,
-    max_cpu_devices: int = 2,
-    remote_calc: bool = False,
-    use_distributed: bool = False,
-    max_distributed_ports: int = 64,
-    distribute_matrix: bool = True,
-    mpi_parallel: bool = False,
-    auto_mpi: bool = False,
-    hardware_accel: bool = True,
-    max_gpus: int = 4,
+    use_parallelization: bool | None = None,
+    max_threads: int | None = None,
+    max_cpu_devices: int | None = None,
+    remote_calc: bool | None = None,
+    use_distributed: bool | None = None,
+    max_distributed_ports: int | None = None,
+    distribute_matrix: bool | None = None,
+    mpi_parallel: bool | None = None,
+    auto_mpi: bool | None = None,
+    hardware_accel: bool | None = None,
+    max_gpus: int | None = None,
 ) -> dict[str, Any]:
+    """更新时域求解器加速设置；仅写入显式提供的字段，其余配置保持工程原值。"""
     return _submit_versioned_vba(
         project_path,
         "Set Solver Acceleration",
@@ -234,6 +236,30 @@ def set_solver_acceleration(
         hardware_accel=hardware_accel,
         max_gpus=max_gpus,
     )
+
+
+def set_hardware_acceleration(
+    project_path: str,
+    enable: bool,
+) -> dict[str, Any]:
+    """仅切换 Solver.HardwareAcceleration，不改写线程数、分布式计算和 MPI 配置。"""
+    normalized_project = _abs_project_path(project_path)
+    if not isinstance(enable, bool):
+        return error_response(
+            "validation_error",
+            "enable 必须是布尔值",
+            phase="validation",
+            project_path=normalized_project,
+        )
+    result = _submit_versioned_vba(
+        project_path,
+        "Set Hardware Acceleration",
+        solver_acceleration_vba,
+        hardware_accel=enable,
+    )
+    if result.get("status") != "error":
+        result["hardware_accel"] = enable
+    return result
 
 
 def set_fdsolver_extrude_open_bc(project_path: str, enable: bool = True) -> dict[str, Any]:
@@ -332,6 +358,48 @@ def delete_results(project_path: str) -> dict[str, Any]:
         }
     except Exception as exc:
         return error_response("delete_results_failed", str(exc), project_path=project_path)
+
+
+def _describe_stimulation_port(port_code: int) -> str:
+    if port_code == -2:
+        return "plane_wave"
+    if port_code == -1:
+        return "all"
+    if port_code == 0:
+        return "selected"
+    if port_code > 0:
+        return "port"
+    return "unknown"
+
+
+def get_stimulation_port(project_path: str) -> dict[str, Any]:
+    """只读读取时域求解器当前激励端口编码（Solver.GetStimulationPort），不新增 History。
+
+    返回值 ``stimulation_port`` 含义（CST 2022 Solver Object 手册）：
+    - ``-2``：平面波激励（Plane Wave）
+    - ``-1``：全部端口（All）
+    - ``0``：选定端口列表（Selected Ports）
+    - ``> 0``：单个指定端口编号
+    """
+    normalized_project = _abs_project_path(project_path)
+    project, status = attach_expected_project(normalized_project)
+    if project is None:
+        return status
+    try:
+        port_code, compatibility = get_project_stimulation_port(project)
+        return {
+            "status": "success",
+            "project_path": normalized_project,
+            "stimulation_port": port_code,
+            "meaning": _describe_stimulation_port(port_code),
+            "compatibility": compatibility,
+        }
+    except Exception as exc:
+        return error_response(
+            "get_stimulation_port_failed",
+            str(exc),
+            project_path=normalized_project,
+        )
 
 
 def get_solver_type(project_path: str) -> dict[str, Any]:
