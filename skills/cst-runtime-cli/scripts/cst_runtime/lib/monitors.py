@@ -69,41 +69,41 @@ def set_efield(
     step: float = 1,
     dimension: str = "Volume",
     subvolume: tuple[float, float, float, float, float, float] | None = None,
-) -> None:
+    name: str | None = None,
+) -> dict[str, Any]:
     """Set E-field monitor.
 
     CST 2022 的 E-field 监视器只支持单频，因此该版本下
-    ``start_freq`` 与 ``end_freq`` 必须相同。
+    ``start_freq`` 与 ``end_freq`` 必须相同。显式传入 ``subvolume`` 时
+    启用子体积并按 ``(xmin, xmax, ymin, ymax, zmin, zmax)`` 写入；省略时
+    保持全域监视。
 
     Args:
         project_path: Path to .cst file
         start_freq: Start frequency in GHz
         end_freq: End frequency in GHz
         step: Frequency step in GHz
-        dimension: Dimension type ("Volume", "Surface", etc.)
+        dimension: Dimension type ("Volume", "Plane", etc.)
         subvolume: Optional (xmin, xmax, ymin, ymax, zmin, zmax) subvolume
+        name: Optional monitor name; auto-generated when omitted
 
     Raises:
         RuntimeError: If monitor cannot be set
     """
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "start_freq": start_freq,
         "end_freq": end_freq,
         "step": step,
         "dimension": dimension,
     }
-    if subvolume:
-        kwargs.update({
-            "subvolume_x_min": subvolume[0],
-            "subvolume_x_max": subvolume[1],
-            "subvolume_y_min": subvolume[2],
-            "subvolume_y_max": subvolume[3],
-            "subvolume_z_min": subvolume[4],
-            "subvolume_z_max": subvolume[5],
-        })
+    if subvolume is not None:
+        kwargs["subvolume"] = subvolume
+    if name is not None:
+        kwargs["name"] = name
     result = _set_efield_monitor(project_path, **kwargs)
     if result.get("status") == "error":
         raise_result_error(result, "Failed to set E-field monitor")
+    return result
 
 
 def set_field(

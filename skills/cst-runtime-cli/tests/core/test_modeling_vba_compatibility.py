@@ -126,30 +126,102 @@ def test_2022_mesh_snapshot_excludes_modern_markers() -> None:
     )
     text = _text(generated)
 
-    assert ".LinesPerWavelength" in text
+    assert '.LinesPerWavelength "5"' in text
     assert '.MinimumStepNumber "5"' in text
+    assert '.AutomeshRefineAtPecLines "True", "2"' in text
     assert ".MinimumLineNumber" not in text
-    assert generated.not_applied["steps_per_box_far"] == 1
-    for marker in ("MeshSettings", "PBAVersion", "TSTVersion", "SetCADProcessingMethod"):
+    assert 'With MeshSettings\n    .SetMeshType "Hex"' in text
+    assert '.Set "StepsPerWaveNear", "5"' in text
+    assert '.Set "StepsPerWaveFar", "5"' in text
+    assert '.Set "WavelengthRefinementSameAsNear", "1"' in text
+    assert '.Set "StepsPerBoxNear", "5"' in text
+    assert '.Set "StepsPerBoxFar", "1"' in text
+    assert '.Set "GeometryRefinementSameAsNear", "0"' in text
+    assert '.Set "EdgeRefinementOn", "1"' in text
+    assert '.Set "EdgeRefinementRatio", "2"' in text
+    assert '.Set "EdgeRefinementBufferLines", "3"' in text
+    assert generated.not_applied == {"use_gpu": True}
+    for marker in (
+        "PBAVersion",
+        "TSTVersion",
+        "SetCADProcessingMethod",
+        "SetGPUForMatrixCalculationDisabled",
+    ):
         assert marker not in text
 
 
-def test_2022_mesh_rejects_nondefault_unmappable_far_box_setting() -> None:
-    with pytest.raises(UnsupportedFeatureError) as caught:
+def test_2022_mesh_supports_pec_ratio_6_and_syncs_pba_with_hex() -> None:
+    generated = mesh_vba(
+        steps_per_wave_near=15,
+        steps_per_wave_far=10,
+        steps_per_box_near=20,
+        steps_per_box_far=2,
+        edge_refinement_ratio=6,
+        edge_refinement_buffer_lines=4,
+        ratio_limit_geometry=15,
+        equilibrate_value=1.5,
+        use_gpu=True,
+        merge_thin_pec_layer_fixpoints=True,
+        anisotropic_curvature_refinement=True,
+        profile=CST2022,
+    )
+    text = _text(generated)
+
+    assert '.LinesPerWavelength "15"' in text
+    assert '.MinimumStepNumber "20"' in text
+    assert '.AutomeshRefineAtPecLines "True", "6"' in text
+    assert '.MergeThinPECLayerFixpoints "True"' in text
+    assert '.AnisotropicCurvatureRefinement "True"' in text
+    assert '.Set "StepsPerWaveNear", "15"' in text
+    assert '.Set "StepsPerWaveFar", "10"' in text
+    assert '.Set "WavelengthRefinementSameAsNear", "0"' in text
+    assert '.Set "StepsPerBoxNear", "20"' in text
+    assert '.Set "StepsPerBoxFar", "2"' in text
+    assert '.Set "GeometryRefinementSameAsNear", "0"' in text
+    assert '.Set "EdgeRefinementOn", "1"' in text
+    assert '.Set "EdgeRefinementRatio", "6"' in text
+    assert '.Set "EdgeRefinementBufferLines", "4"' in text
+    assert '.Set "RatioLimitGeometry", "15"' in text
+    assert '.Set "Equilibrate", "1.5"' in text
+
+
+def test_2022_mesh_disables_pec_edge_refinement_when_ratio_is_1() -> None:
+    text = _text(
         mesh_vba(
-            steps_per_wave_near=5,
-            steps_per_wave_far=5,
-            steps_per_box_near=5,
-            steps_per_box_far=2,
-            edge_refinement_ratio=2,
+            steps_per_wave_near=10,
+            steps_per_wave_far=10,
+            steps_per_box_near=10,
+            steps_per_box_far=10,
+            edge_refinement_ratio=1,
             edge_refinement_buffer_lines=3,
             ratio_limit_geometry=10,
             equilibrate_value=1.5,
             use_gpu=True,
             profile=CST2022,
         )
+    )
 
-    assert "steps_per_box_far" in caught.value.context["unsupported_arguments"]
+    assert '.AutomeshRefineAtPecLines "False", "1"' in text
+    assert '.Set "EdgeRefinementOn", "0"' in text
+    assert '.Set "EdgeRefinementRatio", "1"' in text
+
+
+def test_2022_mesh_rejects_use_gpu_false() -> None:
+    with pytest.raises(UnsupportedFeatureError) as caught:
+        mesh_vba(
+            steps_per_wave_near=5,
+            steps_per_wave_far=5,
+            steps_per_box_near=5,
+            steps_per_box_far=1,
+            edge_refinement_ratio=6,
+            edge_refinement_buffer_lines=3,
+            ratio_limit_geometry=10,
+            equilibrate_value=1.5,
+            use_gpu=False,
+            profile=CST2022,
+        )
+
+    assert caught.value.context["unsupported_arguments"] == ["use_gpu"]
 
 
 def test_2022_solver_omits_modern_options_and_rejects_enabled_request() -> None:
@@ -196,6 +268,70 @@ def test_2022_acceleration_contains_only_legacy_controls() -> None:
     assert "MaximumNumberOfThreads" in text
     assert "AutomaticMPI" not in text
     assert "MaximumNumberOfGPUs" not in text
+
+
+def test_2022_acceleration_hardware_accel_only_preserves_other_settings() -> None:
+    generated = solver_acceleration_vba(
+        hardware_accel=False,
+        profile=CST2022,
+    )
+
+    assert generated.lines == (
+        "With Solver",
+        '    .HardwareAcceleration "False"',
+        "End With",
+    )
+    assert generated.not_applied == {}
+
+
+def test_2022_acceleration_partial_update_and_validation() -> None:
+    generated = solver_acceleration_vba(
+        max_threads=16,
+        mpi_parallel=True,
+        profile=CST2022,
+    )
+    assert generated.lines == (
+        "With Solver",
+        '    .MaximumNumberOfThreads "16"',
+        '    .MPIParallelization "True"',
+        "End With",
+    )
+
+    with pytest.raises(ValidationError, match="至少需要指定一项"):
+        solver_acceleration_vba(profile=CST2022)
+
+    with pytest.raises(UnsupportedFeatureError):
+        solver_acceleration_vba(use_parallelization=False, profile=CST2022)
+
+    with pytest.raises(UnsupportedFeatureError):
+        solver_acceleration_vba(max_gpus=2, profile=CST2022)
+
+
+def test_lib_hardware_acceleration_only_writes_hardware_flag(monkeypatch) -> None:
+    from cst_runtime.core import simulation as core_simulation
+    from cst_runtime.lib import mesh as lib_mesh
+    from cst_runtime.lib import solver as lib_solver
+
+    submitted: list[tuple[str, list[str]]] = []
+
+    def fake_add_vba_history(_project_path, history_name, vba_lines):
+        submitted.append((history_name, list(vba_lines)))
+        return {"status": "success"}
+
+    monkeypatch.setattr(core_modeling, "detect_compatibility_profile", lambda: CST2022)
+    monkeypatch.setattr(core_modeling, "_add_vba_history", fake_add_vba_history)
+    monkeypatch.setattr(core_simulation, "_submit_versioned_vba", core_modeling._submit_versioned_vba)
+
+    r1 = lib_mesh.set_hardware_acceleration("D:/project.cst", False)
+    r2 = lib_mesh.acceleration("D:/project.cst", hardware_accel=True)
+    r3 = lib_solver.set_hardware_acceleration("D:/project.cst", False)
+
+    assert r1["status"] == "success" and r1["hardware_accel"] is False
+    assert r2["status"] == "success"
+    assert r3["status"] == "success" and r3["hardware_accel"] is False
+    assert submitted[0][1] == ["With Solver", '    .HardwareAcceleration "False"', "End With"]
+    assert submitted[1][1] == ["With Solver", '    .HardwareAcceleration "True"', "End With"]
+    assert submitted[2][1] == ["With Solver", '    .HardwareAcceleration "False"', "End With"]
 
 
 def test_2022_port_removes_new_properties() -> None:
@@ -409,6 +545,136 @@ def test_2026_efield_entrypoint_keeps_range_name(monkeypatch) -> None:
     core_modeling.set_efield_monitor("D:/project.cst", 2.35, 2.55, 0.05)
 
     assert captured["name"] == "e-field (f=2.35-2.55)"
+
+
+def test_lib_set_efield_explicit_subvolume_and_optional_name(monkeypatch) -> None:
+    from cst_runtime.lib import monitors as lib_monitors
+
+    submitted: list[tuple[str, str]] = []
+
+    def fake_add_vba_history(_project_path, history_name, vba_lines):
+        submitted.append((history_name, "\n".join(vba_lines)))
+        return {"status": "success"}
+
+    monkeypatch.setattr(core_modeling, "detect_compatibility_profile", lambda: CST2022)
+    monkeypatch.setattr(core_modeling, "_add_vba_history", fake_add_vba_history)
+
+    res_sub = lib_monitors.set_efield(
+        "D:/project.cst",
+        start_freq=10,
+        end_freq=10,
+        dimension="Volume",
+        subvolume=(-50, 50, -40, 40, 10, 20),
+    )
+    assert res_sub["status"] == "success"
+    assert res_sub["monitor_name"] == "e-field (f=10)"
+    assert res_sub["use_subvolume"] is True
+    assert res_sub["subvolume"] == [-50, 50, -40, 40, 10, 20]
+    assert submitted[0][0] == "Set Efield Monitor:e-field (f=10)"
+    assert '.Name "e-field (f=10)"' in submitted[0][1]
+    assert '.UseSubvolume "True"' in submitted[0][1]
+    assert '.SetSubvolume "-50", "50", "-40", "40", "10", "20"' in submitted[0][1]
+
+    res_full = lib_monitors.set_efield(
+        "D:/project.cst",
+        start_freq=10,
+        end_freq=10,
+        dimension="Volume",
+    )
+    assert res_full["status"] == "success"
+    assert res_full["use_subvolume"] is False
+    assert res_full["subvolume"] is None
+    assert '.UseSubvolume "False"' in submitted[1][1]
+    assert ".SetSubvolume" not in submitted[1][1]
+    assert "-105" not in submitted[1][1]
+    assert "443" not in submitted[1][1]
+
+    res_named = lib_monitors.set_efield(
+        "D:/project.cst",
+        start_freq=10,
+        end_freq=10,
+        dimension="Volume",
+        subvolume=(-50, 50, -40, 40, 10, 20),
+        name="array_aperture_e10",
+    )
+    assert res_named["status"] == "success"
+    assert res_named["monitor_name"] == "array_aperture_e10"
+    assert submitted[2][0] == "Set Efield Monitor:array_aperture_e10"
+    assert '.Name "array_aperture_e10"' in submitted[2][1]
+    assert submitted[0][0] != submitted[2][0]
+
+    # CST 2022 single-frequency restriction still enforced
+    res_range = lib_monitors.set_efield(
+        "D:/project.cst",
+        start_freq=8,
+        end_freq=12,
+    )
+    assert res_range["status"] == "error"
+    assert res_range["error_type"] == "unsupported_feature"
+
+
+def test_set_efield_monitor_legacy_axis_kwargs_and_validation(monkeypatch) -> None:
+    submitted_vba: list[str] = []
+
+    def fake_add_vba_history(_project_path, _history_name, vba_lines):
+        submitted_vba.append("\n".join(vba_lines))
+        return {"status": "success"}
+
+    monkeypatch.setattr(core_modeling, "detect_compatibility_profile", lambda: CST2022)
+    monkeypatch.setattr(core_modeling, "_add_vba_history", fake_add_vba_history)
+
+    res_legacy = core_modeling.set_efield_monitor(
+        "D:/project.cst",
+        start_freq=10,
+        end_freq=10,
+        subvolume_x_min=-50,
+        subvolume_x_max=50,
+        subvolume_y_min=-40,
+        subvolume_y_max=40,
+        subvolume_z_min=10,
+        subvolume_z_max=20,
+    )
+    assert res_legacy["status"] == "success"
+    assert '.UseSubvolume "True"' in submitted_vba[0]
+    assert '.SetSubvolume "-50", "50", "-40", "40", "10", "20"' in submitted_vba[0]
+
+    # Partial axis kwargs rejected
+    res_partial = core_modeling.set_efield_monitor(
+        "D:/project.cst", start_freq=10, end_freq=10, subvolume_x_min=-10
+    )
+    assert res_partial["status"] == "error"
+    assert res_partial["error_type"] == "invalid_subvolume"
+
+    # Mixing tuple and axis kwargs rejected
+    res_mix = core_modeling.set_efield_monitor(
+        "D:/project.cst",
+        start_freq=10,
+        end_freq=10,
+        subvolume=(-1, 1, -1, 1, 0, 2),
+        subvolume_x_min=-1,
+    )
+    assert res_mix["status"] == "error"
+    assert res_mix["error_type"] == "invalid_subvolume"
+
+    # Inverted bounds rejected
+    res_inv = core_modeling.set_efield_monitor(
+        "D:/project.cst",
+        start_freq=10,
+        end_freq=10,
+        subvolume=(50, -50, -40, 40, 10, 20),
+    )
+    assert res_inv["status"] == "error"
+    assert res_inv["error_type"] == "invalid_subvolume"
+
+    # Empty custom name rejected
+    res_empty_name = core_modeling.set_efield_monitor(
+        "D:/project.cst",
+        start_freq=10,
+        end_freq=10,
+        name="   ",
+    )
+    assert res_empty_name["status"] == "error"
+    assert res_empty_name["error_type"] == "invalid_monitor_name"
 
 
 def test_2022_single_farfield_uses_frequency_and_optional_subvolume() -> None:

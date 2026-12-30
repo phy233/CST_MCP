@@ -4,7 +4,7 @@ import difflib
 import math
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from . import buffer, gateway
 from .error_gateway import submit_vba_history
@@ -696,6 +696,8 @@ def define_mesh(
     ratio_limit_geometry: int = 10,
     equilibrate_value: float = 1.5,
     use_gpu: bool = True,
+    merge_thin_pec_layer_fixpoints: bool | None = None,
+    anisotropic_curvature_refinement: bool | None = None,
 ) -> dict[str, Any]:
     return _submit_versioned_vba(
         project_path,
@@ -710,6 +712,8 @@ def define_mesh(
         ratio_limit_geometry=ratio_limit_geometry,
         equilibrate_value=equilibrate_value,
         use_gpu=use_gpu,
+        merge_thin_pec_layer_fixpoints=merge_thin_pec_layer_fixpoints,
+        anisotropic_curvature_refinement=anisotropic_curvature_refinement,
     )
 
 
@@ -884,27 +888,114 @@ def define_units(
     )
 
 
+def _normalize_subvolume_bounds(
+    raw: Sequence[Any],
+    *,
+    strict_positive_span: bool = False,
+) -> tuple[int | float, int | float, int | float, int | float, int | float, int | float]:
+    """校验并归一化六元子体积坐标 (xmin, xmax, ymin, ymax, zmin, zmax)。"""
+    if isinstance(raw, (str, bytes)) or len(raw) != 6:
+        raise ValueError("subvolume 必须包含六个坐标 (xmin, xmax, ymin, ymax, zmin, zmax)")
+    normalized: list[int | float] = []
+    for value in raw:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("subvolume 坐标必须是有限数值")
+        numeric = float(value)
+        if not math.isfinite(numeric):
+            raise ValueError("subvolume 坐标必须是有限数值")
+        normalized.append(value if not (isinstance(value, float) and value == 0.0) else 0.0)
+    x_min, x_max, y_min, y_max, z_min, z_max = normalized
+    if strict_positive_span:
+        valid = x_min < x_max and y_min < y_max and z_min < z_max
+        message = "subvolume 每一轴的最小值必须小于最大值"
+    else:
+        valid = x_min <= x_max and y_min <= y_max and z_min <= z_max
+        message = "subvolume 每一轴的最小值不得大于最大值"
+    if not valid:
+        raise ValueError(message)
+    return (x_min, x_max, y_min, y_max, z_min, z_max)
+
+
 def set_efield_monitor(
     project_path: str,
     start_freq: float,
     end_freq: float,
     step: float = 1,
     dimension: str = "Volume",
-    subvolume_x_min: float = -105,
-    subvolume_x_max: float = 105,
-    subvolume_y_min: float = -105,
-    subvolume_y_max: float = 105,
-    subvolume_z_min: float = 0,
-    subvolume_z_max: float = 443,
+    subvolume_x_min: float | None = None,
+    subvolume_x_max: float | None = None,
+    subvolume_y_min: float | None = None,
+    subvolume_y_max: float | None = None,
+    subvolume_z_min: float | None = None,
+    subvolume_z_max: float | None = None,
+    subvolume: Sequence[float] | None = None,
+    name: str | None = None,
 ) -> dict[str, Any]:
+    normalized_project = _abs_project_path(project_path)
+    axis_bounds = (
+        subvolume_x_min,
+        subvolume_x_max,
+        subvolume_y_min,
+        subvolume_y_max,
+        subvolume_z_min,
+        subvolume_z_max,
+    )
+    has_axis_bounds = any(value is not None for value in axis_bounds)
+    if subvolume is not None and has_axis_bounds:
+        return error_response(
+            "invalid_subvolume",
+            "不能同时传入 subvolume 和分轴 subvolume_* 坐标参数",
+            phase="validation",
+            project_path=normalized_project,
+        )
+
+    bounds: tuple[int | float, int | float, int | float, int | float, int | float, int | float] | None = None
+    if subvolume is not None:
+        try:
+            bounds = _normalize_subvolume_bounds(subvolume)
+        except ValueError as exc:
+            return error_response(
+                "invalid_subvolume",
+                str(exc),
+                phase="validation",
+                project_path=normalized_project,
+            )
+    elif has_axis_bounds:
+        if any(value is None for value in axis_bounds):
+            return error_response(
+                "invalid_subvolume",
+                "分轴子体积坐标必须同时提供全部六个边界 (x_min, x_max, y_min, y_max, z_min, z_max)",
+                phase="validation",
+                project_path=normalized_project,
+            )
+        try:
+            bounds = _normalize_subvolume_bounds(axis_bounds)
+        except ValueError as exc:
+            return error_response(
+                "invalid_subvolume",
+                str(exc),
+                phase="validation",
+                project_path=normalized_project,
+            )
+
     profile = detect_compatibility_profile()
-    if profile.is_2022:
+    if name is not None:
+        monitor_name = str(name).strip()
+        if not monitor_name:
+            return error_response(
+                "invalid_monitor_name",
+                "监视器名称不能为空",
+                phase="validation",
+                project_path=normalized_project,
+            )
+    elif profile.is_2022:
         monitor_name = f"e-field (f={start_freq})"
     else:
         monitor_name = f"e-field (f={start_freq}-{end_freq})"
-    return _submit_versioned_vba(
+
+    result = _submit_versioned_vba(
         project_path,
-        "Set Efield Monitor",
+        f"Set Efield Monitor:{monitor_name}",
         monitor_vba,
         field_type="Efield",
         start=start_freq,
@@ -912,10 +1003,16 @@ def set_efield_monitor(
         step=step,
         name=monitor_name,
         dimension=dimension,
-        # 保留旧参数签名，但禁用子体积时不把无效坐标提交给 CST。
-        subvolume=None,
-        use_subvolume=False,
+        subvolume=bounds,
+        use_subvolume=bounds is not None,
     )
+    if result.get("status") != "error":
+        result.update(
+            monitor_name=monitor_name,
+            use_subvolume=bounds is not None,
+            subvolume=list(bounds) if bounds is not None else None,
+        )
+    return result
 
 
 def set_field_monitor(project_path: str, field_type: str, start_frequency: str, end_frequency: str, num_samples: str) -> dict[str, Any]:
@@ -935,7 +1032,7 @@ def set_field_monitor(project_path: str, field_type: str, start_frequency: str, 
         monitor_name = f"{normalized_field}-field (f={start_frequency}-{end_frequency})"
     return _submit_versioned_vba(
         project_path,
-        f"Set{normalized_field.upper()}Monitor",
+        f"Set {normalized_field.upper()} Monitor:{monitor_name}",
         monitor_vba,
         field_type=field_name,
         start=start_frequency,

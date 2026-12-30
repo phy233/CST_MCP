@@ -1302,7 +1302,7 @@ WCS.AlignWCSWithGlobalCoordinates
 | `Mesh.VolumeMeshMethod(enum {"Delaunay","Advancing Front"} type)` | `"Delaunay"` |
 | `Mesh.SelfIntersectionCheck(bool flag)` | `True` |
 
-CST 2022 只有一个现行的六面体网格下限入口 `MinimumStepNumber`。兼容层若接收新版 `StepsPerBoxNear/StepsPerBoxFar` 两个参数，只能把近场参数映射到 `MinimumStepNumber`；远场参数没有文档中的等价方法，必须标记为未应用，不能反向写入 `MinimumStepNumber`，也不能继续调用已弃用的 `MinimumLineNumber`。
+在 CST 2022 的 `Mesh` 对象文档中，六面体网格下限的现行入口是 `MinimumStepNumber`（不要使用已弃用的 `MinimumLineNumber`），PEC 边缘加密入口是 `AutomeshRefineAtPecLines(bool, factor)`。但 CST 2022.5 实机与内置宏（如 `Combline 2-Post Filter^+MWS.mcs`）均表明：仅调用 `With Mesh` 不会同步更新 Hex `MeshSettings` 中的 `StepsPerWaveNear/Far`、`StepsPerBoxNear/Far` 与 `EdgeRefinementRatio`；兼容层因此同时写入 `With Mesh`（PBA）与 `With MeshSettings (.SetMeshType "Hex")`，使近远区每波长/每盒网格数和 PEC 边缘加密倍数在重建后一致生效。`Mesh.MergeThinPECLayerFixpoints` 适用于六面体薄 PEC 层固定点合并；`Mesh.AnisotropicCurvatureRefinement` 适用于通用表面/四面体曲率加密；`Mesh.SetGPUForMatrixCalculationDisabled`（`use_gpu`）在 CST 2022 中不可用。
 
 #### 并行网格
 

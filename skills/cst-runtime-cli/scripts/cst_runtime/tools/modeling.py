@@ -1614,9 +1614,10 @@ TOOL_DEFS = {
     "category": "modeling",
     "risk": "write",
     "description": (
-        "Use this before solving to define a single-frequency E-field monitor; CST 2022 requires "
-        "start_freq to equal end_freq. It has no geometry, component, or material prerequisite; "
-        "use set-field-monitor for the generic E/H interface."
+        "Use this before solving to define a single-frequency E-field monitor with optional "
+        "custom name and subvolume bounds; CST 2022 requires start_freq to equal end_freq. "
+        "It has no geometry, component, or material prerequisite; use set-field-monitor for "
+        "the generic E/H interface."
     ),
     "handler": "tool_set_efield_monitor",
     "json_schema": {
@@ -1646,6 +1647,32 @@ TOOL_DEFS = {
                 "type": "number",
                 "examples": [
                     1
+                ]
+            },
+            "dimension": {
+                "type": "string",
+                "default": "Volume",
+                "description": "Monitor spatial dimension such as Volume or Plane.",
+                "examples": [
+                    "Volume"
+                ]
+            },
+            "subvolume": {
+                "type": "array",
+                "items": {"type": "number"},
+                "minItems": 6,
+                "maxItems": 6,
+                "description": "Optional [xmin, xmax, ymin, ymax, zmin, zmax] subvolume bounds.",
+                "examples": [
+                    [-50, 50, -40, 40, 10, 20]
+                ]
+            },
+            "name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Optional monitor name; auto-generated when omitted.",
+                "examples": [
+                    "e-field (f=10)"
                 ]
             }
         },

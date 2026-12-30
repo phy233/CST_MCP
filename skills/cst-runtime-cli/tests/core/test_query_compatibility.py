@@ -212,6 +212,65 @@ def test_solver_type_falls_back_to_text_query(monkeypatch) -> None:
     assert metadata["transport"] == "immediate_vba"
 
 
+@pytest.mark.parametrize(
+    ("raw_value", "expected_code", "expected_meaning"),
+    [
+        ("-2", -2, "plane_wave"),
+        ("-1", -1, "all"),
+        ("0", 0, "selected"),
+        ("1", 1, "port"),
+    ],
+)
+def test_stimulation_port_query_reads_solver_without_history(
+    monkeypatch,
+    raw_value: str,
+    expected_code: int,
+    expected_meaning: str,
+) -> None:
+    from cst_runtime.core import simulation as core_simulation
+    from cst_runtime.lib import solver as lib_solver
+
+    captured: list[str] = []
+
+    def fake_query(_project, lines):
+        captured.extend(lines)
+        return [raw_value]
+
+    monkeypatch.setattr(queries, "execute_text_query", fake_query)
+    monkeypatch.setattr(core_simulation, "attach_expected_project", lambda _p: (object(), {}))
+    monkeypatch.setattr(
+        core_simulation,
+        "_single_vba",
+        lambda *a, **k: pytest.fail("只读激励查询不得写入 History"),
+    )
+
+    result = lib_solver.get_stimulation_port("D:/work/model.cst")
+
+    assert result["status"] == "success"
+    assert result["stimulation_port"] == expected_code
+    assert result["meaning"] == expected_meaning
+    assert result["compatibility"]["transport"] == "immediate_vba"
+    assert captured == ["Print #cstRtQueryFile, CStr(Solver.GetStimulationPort)"]
+
+
+def test_stimulation_port_query_prefers_python_api_when_present() -> None:
+    project = SimpleNamespace(
+        model3d=SimpleNamespace(Solver=SimpleNamespace(GetStimulationPort=lambda: -2))
+    )
+
+    code, metadata = queries.get_project_stimulation_port(project)
+
+    assert code == -2
+    assert metadata["transport"] == "python_api"
+
+
+def test_stimulation_port_query_rejects_non_integer_output(monkeypatch) -> None:
+    monkeypatch.setattr(queries, "execute_text_query", lambda _project, _lines: ["invalid"])
+
+    with pytest.raises(VerificationError, match="非整数"):
+        queries.get_project_stimulation_port(object())
+
+
 def test_list_all_results_is_explicitly_unsupported_without_capability() -> None:
     try:
         results.list_all_result_items(object())

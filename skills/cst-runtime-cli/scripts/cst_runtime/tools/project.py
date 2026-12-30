@@ -246,8 +246,10 @@ TOOL_DEFS = {
     "category": "project_ops",
     "risk": "write",
     "description": (
-        "Use this to set the hexahedral mesh steps per wavelength and per box for a compatible "
-        "solver and mesh method. It does not select the solver or frequency-domain mesh method."
+        "Use this to set global hexahedral mesh steps per wavelength and per box, PEC edge "
+        "refinement, ratio limit, equilibration, thin PEC fixpoint merging, or anisotropic "
+        "curvature refinement for a compatible solver. On CST 2022 it synchronizes PBA Mesh "
+        "and Hex MeshSettings and rejects use_gpu=false."
     ),
     "handler": "tool_define_mesh",
     "json_schema": {
@@ -261,26 +263,88 @@ TOOL_DEFS = {
             },
             "steps_per_wave_near": {
                 "type": "integer",
+                "minimum": 1,
                 "examples": [
                     5
                 ]
             },
             "steps_per_wave_far": {
                 "type": "integer",
+                "minimum": 1,
                 "examples": [
                     5
                 ]
             },
             "steps_per_box_near": {
                 "type": "integer",
+                "minimum": 1,
                 "examples": [
                     5
                 ]
             },
             "steps_per_box_far": {
                 "type": "integer",
+                "minimum": 1,
                 "examples": [
                     1
+                ]
+            },
+            "edge_refinement_ratio": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 2,
+                "description": "PEC edge refinement ratio; 1 disables edge refinement.",
+                "examples": [
+                    6
+                ]
+            },
+            "edge_refinement_buffer_lines": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 3,
+                "description": "Number of buffer lines around refined PEC edges.",
+                "examples": [
+                    3
+                ]
+            },
+            "ratio_limit_geometry": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 10,
+                "description": "Maximum allowed adjacent mesh-step ratio limit.",
+                "examples": [
+                    10
+                ]
+            },
+            "equilibrate_value": {
+                "type": "number",
+                "minimum": 1.0,
+                "default": 1.5,
+                "description": "Mesh equilibration ratio between adjacent regions.",
+                "examples": [
+                    1.5
+                ]
+            },
+            "use_gpu": {
+                "type": "boolean",
+                "default": True,
+                "description": "CST 2026+ matrix GPU mesh flag; CST 2022 rejects false.",
+                "examples": [
+                    True
+                ]
+            },
+            "merge_thin_pec_layer_fixpoints": {
+                "type": "boolean",
+                "description": "Optional flag to merge fixpoints on thin PEC sheets (Hex).",
+                "examples": [
+                    True
+                ]
+            },
+            "anisotropic_curvature_refinement": {
+                "type": "boolean",
+                "description": "Optional flag for anisotropic curvature refinement (general surface/tet).",
+                "examples": [
+                    False
                 ]
             }
         },
@@ -833,9 +897,9 @@ TOOL_DEFS = {
     "category": "project_ops",
     "risk": "write",
     "description": (
-        "Use this to configure Solver Object parallelization, thread count, MPI, or hardware "
-        "acceleration only when the current solver is HF Time Domain. It is not a cross-solver "
-        "resource configuration tool."
+        "Use this to update one or more HF Time Domain Solver acceleration fields "
+        "(threads, distributed computing, MPI, or hardware acceleration) without overwriting "
+        "omitted fields. It is not a cross-solver resource configuration tool."
     ),
     "handler": "tool_set_solver_acceleration",
     "json_schema": {
@@ -849,21 +913,50 @@ TOOL_DEFS = {
             },
             "use_parallelization": {
                 "type": "boolean",
+                "description": "CST 2026+ parallelization flag (not applied in CST 2022).",
                 "examples": [
                     True
                 ]
             },
             "max_threads": {
                 "type": "integer",
+                "minimum": 1,
+                "description": "Maximum number of parallel CPU threads for Solver.",
                 "examples": [
                     1024
+                ]
+            },
+            "use_distributed": {
+                "type": "boolean",
+                "description": "Enable or disable distributed computing.",
+                "examples": [
+                    False
+                ]
+            },
+            "distribute_matrix": {
+                "type": "boolean",
+                "description": "Enable or disable distributed matrix calculation.",
+                "examples": [
+                    True
+                ]
+            },
+            "mpi_parallel": {
+                "type": "boolean",
+                "description": "Enable or disable MPI parallelization.",
+                "examples": [
+                    False
+                ]
+            },
+            "hardware_accel": {
+                "type": "boolean",
+                "description": "Enable or disable GPU hardware acceleration independently.",
+                "examples": [
+                    True
                 ]
             }
         },
         "required": [
-            "project_path",
-            "use_parallelization",
-            "max_threads"
+            "project_path"
         ]
     },
 },
